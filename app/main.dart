@@ -219,40 +219,29 @@ class Brain {
 
   // Kamera: rasmni Gemini'ga yuborib, Robo nimani ko'rganini aytadi.
   Future<Reply> see(String base64Jpeg) async {
-    final resp = await http.post(
-      Uri.parse(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"),
-      headers: {
-        "x-goog-api-key": mem.geminiKey!,
-        "content-type": "application/json",
+    final raw = (await _geminiGenerate({
+      "systemInstruction": {
+        "parts": [
+          {"text": _system()}
+        ]
       },
-      body: jsonEncode({
-        "systemInstruction": {
+      "contents": [
+        {
+          "role": "user",
           "parts": [
-            {"text": _system()}
+            {
+              "inline_data": {"mime_type": "image/jpeg", "data": base64Jpeg}
+            },
+            {"text": "Mana kameramdan rasm. Nimani ko'ryapsan? Qisqa va quvnoq ayt."}
           ]
-        },
-        "contents": [
-          {
-            "role": "user",
-            "parts": [
-              {
-                "inline_data": {"mime_type": "image/jpeg", "data": base64Jpeg}
-              },
-              {"text": "Mana kameramdan rasm. Nimani ko'ryapsan? Qisqa va quvnoq ayt."}
-            ]
-          }
-        ],
-        "generationConfig": {
-          "maxOutputTokens": 800,
-          "responseMimeType": "application/json",
-        },
-      }),
-    );
-    if (resp.statusCode != 200) throw "HTTP ${resp.statusCode}";
-    final d = jsonDecode(utf8.decode(resp.bodyBytes));
-    final parts = d["candidates"][0]["content"]["parts"] as List;
-    final raw = parts.map((p) => p["text"] ?? "").join().trim();
+        }
+      ],
+      "generationConfig": {
+        "maxOutputTokens": 800,
+        "responseMimeType": "application/json",
+      },
+    }))
+        .trim();
     _history.add({"role": "user", "content": "[kamera rasmini ko'rsatdim]"});
     _history.add({"role": "assistant", "content": raw});
     while (_history.length > 8) {
@@ -273,47 +262,56 @@ class Brain {
   }
 
   // Bepul: Google AI Studio kaliti (karta shart emas).
-  Future<String> _askGemini(String system) async {
-    const models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
-    String? lastErr;
-    for (final model in models) {
-      final resp = await http.post(
-        Uri.parse(
-            "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"),
-        headers: {
-          "x-goog-api-key": mem.geminiKey!,
-          "content-type": "application/json",
-        },
-        body: jsonEncode({
-          "systemInstruction": {
+  Future<String> _askGemini(String system) {
+    return _geminiGenerate({
+      "systemInstruction": {
+        "parts": [
+          {"text": system}
+        ]
+      },
+      "contents": [
+        for (final h in _history)
+          {
+            "role": h["role"] == "assistant" ? "model" : "user",
             "parts": [
-              {"text": system}
+              {"text": h["content"]}
             ]
+          }
+      ],
+      "generationConfig": {
+        "maxOutputTokens": 800,
+        "responseMimeType": "application/json",
+      },
+    });
+  }
+
+  // Bir model band (503) yoki limitda (429) bo'lsa, keyingisiga o'tadi.
+  Future<String> _geminiGenerate(Map<String, dynamic> body) async {
+    const models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+    String lastErr = "noma'lum xato";
+    for (var round = 0; round < 2; round++) {
+      for (final model in models) {
+        final resp = await http.post(
+          Uri.parse(
+              "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"),
+          headers: {
+            "x-goog-api-key": mem.geminiKey!,
+            "content-type": "application/json",
           },
-          "contents": [
-            for (final h in _history)
-              {
-                "role": h["role"] == "assistant" ? "model" : "user",
-                "parts": [
-                  {"text": h["content"]}
-                ]
-              }
-          ],
-          "generationConfig": {
-            "maxOutputTokens": 800,
-            "responseMimeType": "application/json",
-          },
-        }),
-      );
-      if (resp.statusCode == 200) {
-        final d = jsonDecode(utf8.decode(resp.bodyBytes));
-        final parts = d["candidates"][0]["content"]["parts"] as List;
-        return parts.map((p) => p["text"] ?? "").join();
+          body: jsonEncode(body),
+        );
+        if (resp.statusCode == 200) {
+          final d = jsonDecode(utf8.decode(resp.bodyBytes));
+          final parts = d["candidates"][0]["content"]["parts"] as List;
+          return parts.map((p) => p["text"] ?? "").join();
+        }
+        lastErr = "HTTP ${resp.statusCode}";
+        // 401/403: kalit xato. Qayta urinishdan foyda yo'q.
+        if (resp.statusCode == 401 || resp.statusCode == 403) throw lastErr;
       }
-      lastErr = "HTTP ${resp.statusCode}";
-      if (resp.statusCode != 404 && resp.statusCode != 400) break;
+      await Future.delayed(const Duration(seconds: 2));
     }
-    throw lastErr ?? "noma'lum xato";
+    throw lastErr;
   }
 
   Future<String> _askClaude(String system) async {

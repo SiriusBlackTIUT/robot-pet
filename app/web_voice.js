@@ -88,6 +88,64 @@
     try { if (audio) { audio.pause(); audio = null; } } catch (e) {}
   };
 
+
+  function playBlob(b, onDone) {
+    window.robotStopSpeak();
+    var el = new Audio(URL.createObjectURL(b));
+    audio = el;
+    el.preservesPitch = false;
+    el.webkitPreservesPitch = false;
+    el.mozPreservesPitch = false;
+    el.playbackRate = 1.18;
+    var osc = null;
+    try {
+      if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx.resume();
+      osc = robotize(ctx, el);
+      beep(ctx, ctx.currentTime);
+    } catch (e) { /* effekt ishlamasa, oddiy ovoz bilan davom etadi */ }
+    el.onended = function () {
+      try { if (osc) osc.stop(); } catch (e) {}
+      onDone();
+    };
+    return new Promise(function (res) { setTimeout(res, osc ? 280 : 0); }).then(function () {
+      return el.play();
+    });
+  }
+
+  // Aisha: o'zbek tilida maxsus o'qitilgan TTS.
+  window.robotAishaSpeak = function (key, text, onDone, onError) {
+    var base = 'https://back.aisha.group';
+    var form = new FormData();
+    form.append('transcript', text);
+    form.append('language', 'uz');
+    form.append('model', 'Gulnoza');
+    form.append('mood', 'Cheerful');
+    form.append('speed', '1.0');
+    fetch(base + '/api/v1/tts/post/', {
+      method: 'POST',
+      headers: { 'X-Api-Key': key },
+      body: form
+    }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      var url = /^https?:/.test(j.audio_path) ? j.audio_path : base + j.audio_path;
+      return fetch(url).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.blob();
+      }).then(function (b) {
+        return playBlob(b, onDone);
+      }).catch(function () {
+        // CORS bo'lmasa: effektsiz, oddiy ijro.
+        window.robotStopSpeak();
+        audio = new Audio(url);
+        audio.onended = function () { onDone(); };
+        return audio.play();
+      });
+    }).catch(function (e) { onError(String(e)); });
+  };
+
   window.robotAzureSpeak = function (key, region, voice, text, onDone, onError) {
     var ssml = "<speak version='1.0' xml:lang='uz-UZ'><voice xml:lang='uz-UZ' name='" + voice + "'>" + esc(text) + "</voice></speak>";
     fetch('https://' + region + '.tts.speech.microsoft.com/cognitiveservices/v1', {
@@ -102,28 +160,7 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.blob();
     }).then(function (b) {
-      window.robotStopSpeak();
-      var el = new Audio(URL.createObjectURL(b));
-      audio = el;
-      // Balandroq, tezroq ton (kichkina robot).
-      el.preservesPitch = false;
-      el.webkitPreservesPitch = false;
-      el.mozPreservesPitch = false;
-      el.playbackRate = 1.18;
-      var osc = null;
-      try {
-        if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-        ctx.resume();
-        osc = robotize(ctx, el);
-        beep(ctx, ctx.currentTime);
-      } catch (e) { /* effekt ishlamasa, oddiy ovoz bilan davom etadi */ }
-      el.onended = function () {
-        try { if (osc) osc.stop(); } catch (e) {}
-        onDone();
-      };
-      return new Promise(function (res) { setTimeout(res, osc ? 280 : 0); }).then(function () {
-        return el.play();
-      });
+      return playBlob(b, onDone);
     }).catch(function (e) { onError(String(e)); });
   };
 })();

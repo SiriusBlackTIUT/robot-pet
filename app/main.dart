@@ -68,13 +68,20 @@ class Memory {
   int visits = 0;
   DateTime? lastVisit;
   List<String> facts = [];
-  String? claudeKey; // faqat shu qurilmada saqlanadi, repoda yo'q
+  String? geminiKey; // kalitlar faqat shu qurilmada saqlanadi, repoda yo'q
+  String? claudeKey;
+  String? aishaKey;
   String? azureKey;
   String? azureRegion;
 
+  bool get hasBrain =>
+      (geminiKey?.isNotEmpty ?? false) || (claudeKey?.isNotEmpty ?? false);
+
   Future<void> load() async {
     _p = await SharedPreferences.getInstance();
+    geminiKey = _p.getString('geminiKey');
     claudeKey = _p.getString('claudeKey');
+    aishaKey = _p.getString('aishaKey');
     azureKey = _p.getString('azureKey');
     azureRegion = _p.getString('azureRegion');
     name = _p.getString('name');
@@ -85,7 +92,9 @@ class Memory {
   }
 
   Future<void> save() async {
+    await _p.setString('geminiKey', geminiKey ?? '');
     await _p.setString('claudeKey', claudeKey ?? '');
+    await _p.setString('aishaKey', aishaKey ?? '');
     await _p.setString('azureKey', azureKey ?? '');
     await _p.setString('azureRegion', azureRegion ?? '');
     if (name != null) await _p.setString('name', name!);
@@ -146,18 +155,23 @@ class Brain {
     if (m != null) return m;
 
     // Claude kaliti bo'lsa, qolgan hamma gapga Claude javob beradi.
-    if (mem.claudeKey?.isNotEmpty == true) {
+    if (mem.hasBrain) {
       try {
         return await _ask(raw.trim());
       } catch (e) {
-        return Reply("Aql ulanmadi: $e", Mood.sad);
+        final msg = "$e".contains("429")
+            ? "Juda tez-tez so'radingiz, biroz kuting."
+            : "Aql ulanmadi: $e";
+        return Reply(msg, Mood.sad);
       }
     }
     return _smallTalk(t);
   }
 
   Future<Reply> _ask(String userText) async {
-    final facts = mem.facts.isEmpty ? "" : "Foydalanuvchi eslab qolishni so'ragan narsalar: ${mem.facts.join('; ')}.";
+    final facts = mem.facts.isEmpty
+        ? ""
+        : "Foydalanuvchi eslab qolishni so'ragan narsalar: ${mem.facts.join('; ')}.";
     final who = mem.name == null ? "" : "Foydalanuvchining ismi: ${mem.name}.";
     final system =
         "Sen $petName: telefon ekranida yashaydigan kichkina, quvnoq, qiziquvchan robot-uy hayvonisan. "
@@ -170,27 +184,16 @@ class Brain {
     while (_history.length > 8) {
       _history.removeAt(0);
     }
-    final resp = await http.post(
-      Uri.parse("https://api.anthropic.com/v1/messages"),
-      headers: {
-        "x-api-key": mem.claudeKey!,
-        "anthropic-version": "2023-06-01",
-        "anthropic-dangerous-direct-browser-access": "true",
-        "content-type": "application/json",
-      },
-      body: jsonEncode({
-        "model": "claude-haiku-5-5",
-        "max_tokens": 250,
-        "system": system,
-        "messages": _history,
-      }),
-    );
-    if (resp.statusCode != 200) {
+    String raw;
+    try {
+      raw = (mem.geminiKey?.isNotEmpty ?? false)
+          ? await _askGemini(system)
+          : await _askClaude(system);
+    } catch (e) {
       _history.removeLast();
-      throw "HTTP ${resp.statusCode}";
+      rethrow;
     }
-    final data = jsonDecode(utf8.decode(resp.bodyBytes));
-    final raw = (data["content"][0]["text"] as String).trim();
+    raw = raw.trim();
     _history.add({"role": "assistant", "content": raw});
 
     var text = raw;
@@ -207,6 +210,71 @@ class Brain {
       } catch (_) {}
     }
     return Reply(text, mood);
+  }
+
+  // Bepul: Google AI Studio kaliti (karta shart emas).
+  Future<String> _askGemini(String system) async {
+    const models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+    String? lastErr;
+    for (final model in models) {
+      final resp = await http.post(
+        Uri.parse(
+            "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"),
+        headers: {
+          "x-goog-api-key": mem.geminiKey!,
+          "content-type": "application/json",
+        },
+        body: jsonEncode({
+          "systemInstruction": {
+            "parts": [
+              {"text": system}
+            ]
+          },
+          "contents": [
+            for (final h in _history)
+              {
+                "role": h["role"] == "assistant" ? "model" : "user",
+                "parts": [
+                  {"text": h["content"]}
+                ]
+              }
+          ],
+          "generationConfig": {
+            "maxOutputTokens": 800,
+            "responseMimeType": "application/json",
+          },
+        }),
+      );
+      if (resp.statusCode == 200) {
+        final d = jsonDecode(utf8.decode(resp.bodyBytes));
+        final parts = d["candidates"][0]["content"]["parts"] as List;
+        return parts.map((p) => p["text"] ?? "").join();
+      }
+      lastErr = "HTTP ${resp.statusCode}";
+      if (resp.statusCode != 404 && resp.statusCode != 400) break;
+    }
+    throw lastErr ?? "noma'lum xato";
+  }
+
+  Future<String> _askClaude(String system) async {
+    final resp = await http.post(
+      Uri.parse("https://api.anthropic.com/v1/messages"),
+      headers: {
+        "x-api-key": mem.claudeKey!,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+        "content-type": "application/json",
+      },
+      body: jsonEncode({
+        "model": "claude-haiku-5-5",
+        "max_tokens": 250,
+        "system": system,
+        "messages": _history,
+      }),
+    );
+    if (resp.statusCode != 200) throw "HTTP ${resp.statusCode}";
+    final data = jsonDecode(utf8.decode(resp.bodyBytes));
+    return data["content"][0]["text"] as String;
   }
 
   Future<Reply?> _memoryRules(String t) async {
@@ -636,7 +704,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _handled = true;
     _touched();
     if (mounted) setState(() => _listening = false);
-    if (mem.claudeKey?.isNotEmpty == true) _speak("🤔 ...", seconds: 30);
+    if (mem.hasBrain) _speak("🤔 ...", seconds: 30);
     final r = await brain.reply(words);
     if (!mounted) return;
     _setMood(r.mood, revertAfter: const Duration(seconds: 5));
@@ -645,25 +713,28 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   }
 
   Future<void> _speakAloud(String text) async {
-    final key = mem.azureKey ?? "";
-    if (kIsWeb && key.isNotEmpty) {
-      final region =
-          (mem.azureRegion?.isNotEmpty == true) ? mem.azureRegion! : "eastus";
-      webvoice.webAzureSpeak(
-        key,
-        region,
-        "uz-UZ-MadinaNeural",
-        text,
-        () {},
-        (e) => _tts.speak(text),
-      );
-      return;
+    if (kIsWeb) {
+      final aisha = mem.aishaKey ?? "";
+      final azure = mem.azureKey ?? "";
+      if (aisha.isNotEmpty) {
+        webvoice.webAishaSpeak(aisha, text, () {}, (e) => _tts.speak(text));
+        return;
+      }
+      if (azure.isNotEmpty) {
+        final region =
+            (mem.azureRegion?.isNotEmpty == true) ? mem.azureRegion! : "eastus";
+        webvoice.webAzureSpeak(azure, region, "uz-UZ-MadinaNeural", text, () {},
+            (e) => _tts.speak(text));
+        return;
+      }
     }
     await _tts.speak(text);
   }
 
   Future<void> _openSettings() async {
     _touched();
+    final cg = TextEditingController(text: mem.geminiKey ?? "");
+    final ca = TextEditingController(text: mem.aishaKey ?? "");
     final c1 = TextEditingController(text: mem.claudeKey ?? "");
     final c2 = TextEditingController(text: mem.azureKey ?? "");
     final c3 = TextEditingController(text: mem.azureRegion ?? "");
@@ -686,8 +757,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              field(c1, "Claude API kaliti (aql uchun)", secret: true),
-              field(c2, "Azure Speech kaliti (o'zbek ovozi)", secret: true),
+              field(cg, "Gemini kaliti (aql, bepul)", secret: true),
+              field(ca, "Aisha kaliti (o'zbek ovozi, bepul)", secret: true),
+              field(c1, "Claude kaliti (ixtiyoriy)", secret: true),
+              field(c2, "Azure Speech kaliti (ixtiyoriy)", secret: true),
               field(c3, "Azure region (masalan: eastus)"),
             ],
           ),
@@ -701,12 +774,14 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       ),
     );
     if (ok == true) {
+      mem.geminiKey = cg.text.trim();
+      mem.aishaKey = ca.text.trim();
       mem.claudeKey = c1.text.trim();
       mem.azureKey = c2.text.trim();
       mem.azureRegion = c3.text.trim();
       await mem.save();
       _setMood(Mood.happy, revertAfter: const Duration(seconds: 2));
-      _speak(mem.claudeKey!.isEmpty ? "Saqlandi" : "Saqlandi! Endi aqlliman 🧠");
+      _speak(mem.hasBrain ? "Saqlandi! Endi aqlliman 🧠" : "Saqlandi");
     }
   }
 

@@ -69,3 +69,21 @@ void webStopSpeak() {
     _stopSpeak();
   } catch (_) {}
 }
+
+@JS('robotAishaSpeak')
+external void _aisha(
+    JSString key, JSString text, JSFunction onDone, JSFunction onError);
+
+void webAishaSpeak(
+  String key,
+  String text,
+  void Function() onDone,
+  void Function(String error) onError,
+) {
+  _aisha(
+    key.toJS,
+    text.toJS,
+    (() => onDone()).toJS,
+    ((JSString e) => onError(e.toDart)).toJS,
+  );
+}

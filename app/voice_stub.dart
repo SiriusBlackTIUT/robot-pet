@@ -22,3 +22,12 @@ void webAzureSpeak(
 }
 
 void webStopSpeak() {}
+
+void webAishaSpeak(
+  String key,
+  String text,
+  void Function() onDone,
+  void Function(String error) onError,
+) {
+  onError('not-supported');
+}

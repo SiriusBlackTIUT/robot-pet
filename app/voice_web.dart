@@ -38,3 +38,34 @@ void webStopListen() {
     _stop();
   } catch (_) {}
 }
+
+@JS('robotAzureSpeak')
+external void _azure(JSString key, JSString region, JSString voice,
+    JSString text, JSFunction onDone, JSFunction onError);
+
+@JS('robotStopSpeak')
+external void _stopSpeak();
+
+void webAzureSpeak(
+  String key,
+  String region,
+  String voice,
+  String text,
+  void Function() onDone,
+  void Function(String error) onError,
+) {
+  _azure(
+    key.toJS,
+    region.toJS,
+    voice.toJS,
+    text.toJS,
+    (() => onDone()).toJS,
+    ((JSString e) => onError(e.toDart)).toJS,
+  );
+}
+
+void webStopSpeak() {
+  try {
+    _stopSpeak();
+  } catch (_) {}
+}

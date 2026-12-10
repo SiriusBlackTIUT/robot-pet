@@ -9,3 +9,16 @@ void webListen(
 ) {}
 
 void webStopListen() {}
+
+void webAzureSpeak(
+  String key,
+  String region,
+  String voice,
+  String text,
+  void Function() onDone,
+  void Function(String error) onError,
+) {
+  onError('not-supported');
+}
+
+void webStopSpeak() {}

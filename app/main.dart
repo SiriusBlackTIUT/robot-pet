@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
+
+import 'package:http/http.dart' as http;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -65,9 +68,15 @@ class Memory {
   int visits = 0;
   DateTime? lastVisit;
   List<String> facts = [];
+  String? claudeKey; // faqat shu qurilmada saqlanadi, repoda yo'q
+  String? azureKey;
+  String? azureRegion;
 
   Future<void> load() async {
     _p = await SharedPreferences.getInstance();
+    claudeKey = _p.getString('claudeKey');
+    azureKey = _p.getString('azureKey');
+    azureRegion = _p.getString('azureRegion');
     name = _p.getString('name');
     visits = _p.getInt('visits') ?? 0;
     final ms = _p.getInt('lastVisit');
@@ -76,6 +85,9 @@ class Memory {
   }
 
   Future<void> save() async {
+    await _p.setString('claudeKey', claudeKey ?? '');
+    await _p.setString('azureKey', azureKey ?? '');
+    await _p.setString('azureRegion', azureRegion ?? '');
     if (name != null) await _p.setString('name', name!);
     await _p.setInt('visits', visits);
     if (lastVisit != null) {
@@ -123,9 +135,81 @@ class Brain {
 
   bool _has(String t, List<String> keys) => keys.any(t.contains);
 
+  final List<Map<String, String>> _history = [];
+
   Future<Reply> reply(String raw) async {
     final t = _norm(raw);
     if (t.isEmpty) return const Reply("Eshitmadim, yana aytasizmi?", Mood.sad);
+
+    // Ism va "eslab qol" kabi xotira buyruqlari doim shu yerda hal bo'ladi.
+    final m = await _memoryRules(t);
+    if (m != null) return m;
+
+    // Claude kaliti bo'lsa, qolgan hamma gapga Claude javob beradi.
+    if (mem.claudeKey?.isNotEmpty == true) {
+      try {
+        return await _ask(raw.trim());
+      } catch (e) {
+        return Reply("Aql ulanmadi: $e", Mood.sad);
+      }
+    }
+    return _smallTalk(t);
+  }
+
+  Future<Reply> _ask(String userText) async {
+    final facts = mem.facts.isEmpty ? "" : "Foydalanuvchi eslab qolishni so'ragan narsalar: ${mem.facts.join('; ')}.";
+    final who = mem.name == null ? "" : "Foydalanuvchining ismi: ${mem.name}.";
+    final system =
+        "Sen $petName: telefon ekranida yashaydigan kichkina, quvnoq, qiziquvchan robot-uy hayvonisan. "
+        "Faqat o'zbek tilida, lotin yozuvida gapir. Javobing juda qisqa bo'lsin: 1-2 gap, og'zaki nutqqa mos, "
+        "emoji va markdown ishlatma. Do'stona bo'l, kerak bo'lsa hazil qil. $who $facts "
+        "Hozirgi vaqt: ${DateTime.now()}. "
+        "Javobni FAQAT JSON ko'rinishida ber: {\"mood\":\"happy|sad|angry|sleepy|surprised|love|neutral\",\"text\":\"...\"}";
+
+    _history.add({"role": "user", "content": userText});
+    while (_history.length > 8) {
+      _history.removeAt(0);
+    }
+    final resp = await http.post(
+      Uri.parse("https://api.anthropic.com/v1/messages"),
+      headers: {
+        "x-api-key": mem.claudeKey!,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+        "content-type": "application/json",
+      },
+      body: jsonEncode({
+        "model": "claude-haiku-5-5",
+        "max_tokens": 250,
+        "system": system,
+        "messages": _history,
+      }),
+    );
+    if (resp.statusCode != 200) {
+      _history.removeLast();
+      throw "HTTP ${resp.statusCode}";
+    }
+    final data = jsonDecode(utf8.decode(resp.bodyBytes));
+    final raw = (data["content"][0]["text"] as String).trim();
+    _history.add({"role": "assistant", "content": raw});
+
+    var text = raw;
+    var mood = Mood.neutral;
+    final jm = RegExp(r"\{.*\}", dotAll: true).firstMatch(raw);
+    if (jm != null) {
+      try {
+        final j = jsonDecode(jm.group(0)!);
+        text = (j["text"] ?? raw).toString();
+        mood = Mood.values.firstWhere(
+          (m) => m.name == j["mood"],
+          orElse: () => Mood.neutral,
+        );
+      } catch (_) {}
+    }
+    return Reply(text, mood);
+  }
+
+  Future<Reply?> _memoryRules(String t) async {
 
     // --- ismni so'rash
     if (_has(t, ["ismim nima", "ismimni bilasan", "meni taniysan", "meni taniysanmi"])) {
@@ -165,7 +249,10 @@ class Brain {
       return const Reply("Hammasini unutdim... deyarli 😅", Mood.neutral);
     }
 
-    // --- oddiy suhbat
+    return null;
+  }
+
+  Reply _smallTalk(String t) {
     if (_has(t, ["assalomu", "salom"])) {
       final who = mem.name == null ? "" : ", ${mem.name}";
       return Reply("Va alaykum assalom$who! 😊", Mood.happy);
@@ -549,11 +636,78 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _handled = true;
     _touched();
     if (mounted) setState(() => _listening = false);
+    if (mem.claudeKey?.isNotEmpty == true) _speak("🤔 ...", seconds: 30);
     final r = await brain.reply(words);
     if (!mounted) return;
     _setMood(r.mood, revertAfter: const Duration(seconds: 5));
-    _speak(r.text, seconds: (r.text.length / 10).clamp(3, 10).round());
-    await _tts.speak(r.text);
+    _speak(r.text, seconds: (r.text.length / 10).clamp(3, 12).round());
+    await _speakAloud(r.text);
+  }
+
+  Future<void> _speakAloud(String text) async {
+    final key = mem.azureKey ?? "";
+    if (kIsWeb && key.isNotEmpty) {
+      final region =
+          (mem.azureRegion?.isNotEmpty == true) ? mem.azureRegion! : "eastus";
+      webvoice.webAzureSpeak(
+        key,
+        region,
+        "uz-UZ-MadinaNeural",
+        text,
+        () {},
+        (e) => _tts.speak(text),
+      );
+      return;
+    }
+    await _tts.speak(text);
+  }
+
+  Future<void> _openSettings() async {
+    _touched();
+    final c1 = TextEditingController(text: mem.claudeKey ?? "");
+    final c2 = TextEditingController(text: mem.azureKey ?? "");
+    final c3 = TextEditingController(text: mem.azureRegion ?? "");
+    Widget field(TextEditingController c, String hint, {bool secret = false}) =>
+        TextField(
+          controller: c,
+          obscureText: secret,
+          style: const TextStyle(color: Colors.white),
+          decoration: InputDecoration(
+            labelText: hint,
+            labelStyle: const TextStyle(color: Colors.white54),
+          ),
+        );
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.grey[900],
+        title: const Text("Sozlamalar", style: TextStyle(color: Colors.white)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              field(c1, "Claude API kaliti (aql uchun)", secret: true),
+              field(c2, "Azure Speech kaliti (o'zbek ovozi)", secret: true),
+              field(c3, "Azure region (masalan: eastus)"),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text("Saqlash"),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      mem.claudeKey = c1.text.trim();
+      mem.azureKey = c2.text.trim();
+      mem.azureRegion = c3.text.trim();
+      await mem.save();
+      _setMood(Mood.happy, revertAfter: const Duration(seconds: 2));
+      _speak(mem.claudeKey!.isEmpty ? "Saqlandi" : "Saqlandi! Endi aqlliman 🧠");
+    }
   }
 
   // ---- teginish ----
@@ -627,7 +781,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
               ),
               Positioned(
                 left: 24,
-                right: 130,
+                right: 190,
                 bottom: 20,
                 child: AnimatedOpacity(
                   opacity: _say == null ? 0 : 1,
@@ -644,6 +798,12 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                 bottom: 12,
                 child: Row(
                   children: [
+                    IconButton(
+                      iconSize: 32,
+                      color: Colors.white38,
+                      icon: const Icon(Icons.settings),
+                      onPressed: _openSettings,
+                    ),
                     IconButton(
                       iconSize: 36,
                       color: Colors.white38,

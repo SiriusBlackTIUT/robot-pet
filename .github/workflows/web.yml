@@ -29,7 +29,7 @@ jobs:
           cp app/web_voice.js robot_pet/web/web_voice.js
           sed -i 's#</head>#<script src="web_voice.js"></script></head>#' robot_pet/web/index.html
           cd robot_pet
-          flutter pub add speech_to_text flutter_tts shared_preferences
+          flutter pub add speech_to_text flutter_tts shared_preferences http
       - name: Build web
         working-directory: robot_pet
         run: flutter build web --release --base-href /robot-pet/

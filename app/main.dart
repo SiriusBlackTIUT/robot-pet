@@ -226,6 +226,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   bool _sttReady = false;
   bool _listening = false;
   String? _uzLocale;
+  String _heard = "";
+  bool _handled = true;
 
   Mood _mood = Mood.neutral;
   bool _asleep = false;
@@ -290,7 +292,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     try {
       _sttReady = await _stt.initialize(
         onStatus: _onSttStatus,
-        onError: (_) => _onSttStatus('done'),
+        onError: _onSttError,
       );
       final locales = await _stt.locales();
       for (final l in locales) {
@@ -314,8 +316,58 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       setState(() {
         _listening = false;
         _mood = Mood.neutral;
-        if (_say?.startsWith("🎤") == true) _say = null;
       });
+      if (!_handled) {
+        if (_heard.trim().isNotEmpty) {
+          _handleHeard(_heard);
+        } else {
+          _handled = true;
+          _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
+          _speak("Hech narsa eshitmadim. Mikrofon ruxsatini tekshiring yoki ⌨️ bilan yozing.",
+              seconds: 6);
+        }
+      }
+    }
+  }
+
+  void _onSttError(dynamic e) {
+    if (!mounted) return;
+    _handled = true;
+    setState(() {
+      _listening = false;
+      _mood = Mood.sad;
+    });
+    _speak("Mikrofon xatosi: ${e.errorMsg}\n⌨️ bilan yozib ko'ring.", seconds: 7);
+  }
+
+  Future<void> _typeMessage() async {
+    _touched();
+    final ctrl = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.grey[900],
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: "Robo'ga yozing...",
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text("Yuborish"),
+          ),
+        ],
+      ),
+    );
+    if (text != null && text.trim().isNotEmpty) {
+      _asleep = false;
+      await _handleHeard(text);
     }
   }
 
@@ -414,6 +466,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     await _tts.stop();
     _sayTimer?.cancel();
+    _heard = "";
+    _handled = false;
     _lookTarget = Offset.zero;
     _setMood(Mood.surprised);
     setState(() {
@@ -425,12 +479,15 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       listenFor: const Duration(seconds: 15),
       pauseFor: const Duration(seconds: 3),
       onResult: (r) {
-        if (r.finalResult) _handleHeard(r.recognizedWords);
+        _heard = r.recognizedWords;
+        if (!_handled && mounted) setState(() => _say = "🎤 $_heard");
+        if (r.finalResult && !_handled) _handleHeard(r.recognizedWords);
       },
     );
   }
 
   Future<void> _handleHeard(String words) async {
+    _handled = true;
     _touched();
     if (mounted) setState(() => _listening = false);
     final r = await brain.reply(words);
@@ -511,7 +568,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
               ),
               Positioned(
                 left: 24,
-                right: 80,
+                right: 130,
                 bottom: 20,
                 child: AnimatedOpacity(
                   opacity: _say == null ? 0 : 1,
@@ -526,11 +583,21 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
               Positioned(
                 right: 12,
                 bottom: 12,
-                child: IconButton(
-                  iconSize: 40,
-                  color: _listening ? Colors.redAccent : Colors.white38,
-                  icon: Icon(_listening ? Icons.mic : Icons.mic_none),
-                  onPressed: _toggleListen,
+                child: Row(
+                  children: [
+                    IconButton(
+                      iconSize: 36,
+                      color: Colors.white38,
+                      icon: const Icon(Icons.keyboard),
+                      onPressed: _typeMessage,
+                    ),
+                    IconButton(
+                      iconSize: 40,
+                      color: _listening ? Colors.redAccent : Colors.white38,
+                      icon: Icon(_listening ? Icons.mic : Icons.mic_none),
+                      onPressed: _toggleListen,
+                    ),
+                  ],
                 ),
               ),
             ],

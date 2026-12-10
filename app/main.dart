@@ -873,7 +873,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     _setMood(Mood.surprised);
     _speak("📸 Qarayapman...", seconds: 30);
-    webvoice.webCapture("environment", (b64) => _onSeen(b64), (e) {
+    webvoice.webCapture("user", (b64) => _onSeen(b64), (e) {
       if (!mounted) return;
       _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
       _speak("Kamera xatosi: $e\nBrauzerda kameraga ruxsat bering.", seconds: 6);

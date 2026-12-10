@@ -1,0 +1,640 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
+
+const petName = "Robo";
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setPreferredOrientations([
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ]);
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  runApp(const PetApp());
+}
+
+class PetApp extends StatelessWidget {
+  const PetApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: PetFace(),
+    );
+  }
+}
+
+enum Mood { neutral, happy, sad, angry, sleepy, surprised, love }
+
+Color moodColor(Mood m) {
+  switch (m) {
+    case Mood.happy:
+      return const Color(0xFF69F0AE);
+    case Mood.sad:
+      return const Color(0xFF448AFF);
+    case Mood.angry:
+      return const Color(0xFFFF5252);
+    case Mood.sleepy:
+      return const Color(0xFF80DEEA);
+    case Mood.surprised:
+      return Colors.white;
+    case Mood.love:
+      return const Color(0xFFFF4081);
+    case Mood.neutral:
+      return const Color(0xFF00E5FF);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// XOTIRA: telefon xotirasida saqlanadi (ism, tashriflar, "eslab qol" faktlari)
+// ---------------------------------------------------------------------------
+class Memory {
+  late SharedPreferences _p;
+  String? name;
+  int visits = 0;
+  DateTime? lastVisit;
+  List<String> facts = [];
+
+  Future<void> load() async {
+    _p = await SharedPreferences.getInstance();
+    name = _p.getString('name');
+    visits = _p.getInt('visits') ?? 0;
+    final ms = _p.getInt('lastVisit');
+    lastVisit = ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+    facts = _p.getStringList('facts') ?? [];
+  }
+
+  Future<void> save() async {
+    if (name != null) await _p.setString('name', name!);
+    await _p.setInt('visits', visits);
+    if (lastVisit != null) {
+      await _p.setInt('lastVisit', lastVisit!.millisecondsSinceEpoch);
+    }
+    await _p.setStringList('facts', facts);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// MIYA: hozircha oddiy qoidalar. Keyinchalik shu yerga Claude API ulanadi.
+// ---------------------------------------------------------------------------
+class Reply {
+  final String text;
+  final Mood mood;
+  const Reply(this.text, this.mood);
+}
+
+class Brain {
+  final Memory mem;
+  final _rng = Random();
+  Brain(this.mem);
+
+  static const _months = [
+    "yanvar", "fevral", "mart", "aprel", "may", "iyun",
+    "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr"
+  ];
+  static const _days = [
+    "dushanba", "seshanba", "chorshanba", "payshanba",
+    "juma", "shanba", "yakshanba"
+  ];
+  static const _jokes = [
+    "Dasturchi nega ko'zoynak taqadi? Chunki C# ni ko'ra olmaydi!",
+    "Xatosiz kod yozdim! ... Lekin hali ishga tushirib ko'rmadim.",
+    "Dasturchining ikki muammosi bor: kod ishlamasa va kod ishlasa.",
+  ];
+
+  String _norm(String s) => s
+      .toLowerCase()
+      .replaceAll(RegExp("[ʻʼ’‘`´]"), "'")
+      .trim();
+
+  String _cap(String s) =>
+      s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+  bool _has(String t, List<String> keys) => keys.any(t.contains);
+
+  Future<Reply> reply(String raw) async {
+    final t = _norm(raw);
+    if (t.isEmpty) return const Reply("Eshitmadim, yana aytasizmi?", Mood.sad);
+
+    // --- ismni so'rash
+    if (_has(t, ["ismim nima", "ismimni bilasan", "meni taniysan", "meni taniysanmi"])) {
+      return mem.name == null
+          ? const Reply("Hali ismingizni bilmayman. Ismingiz nima?", Mood.neutral)
+          : Reply("Siz ${mem.name}siz! Unutmadim 😊", Mood.happy);
+    }
+
+    // --- ismni saqlash
+    final n1 = RegExp(r"ismim\s+([\p{L}']+)", unicode: true).firstMatch(t);
+    final n2 = RegExp(r"meni\s+([\p{L}']+)\s+deb", unicode: true).firstMatch(t);
+    final nm = n1 ?? n2;
+    if (nm != null) {
+      mem.name = _cap(nm.group(1)!);
+      await mem.save();
+      return Reply("Tanishganimdan xursandman, ${mem.name}! Endi unutmayman.", Mood.happy);
+    }
+
+    // --- eslab qolish / eslash / unutish
+    final rem = RegExp(r"eslab\s+qol[,:]?\s+(.+)", unicode: true).firstMatch(t);
+    if (rem != null) {
+      mem.facts.add(rem.group(1)!);
+      if (mem.facts.length > 30) mem.facts.removeAt(0);
+      await mem.save();
+      return const Reply("Yaxshi, eslab qoldim!", Mood.happy);
+    }
+    if (_has(t, ["nimani eslaysan", "nima eslaysan", "nimalarni eslaysan", "nima eslading"])) {
+      if (mem.facts.isEmpty) {
+        return const Reply("Hali hech narsa eslab qolmadim. \"Eslab qol ...\" deng.", Mood.neutral);
+      }
+      final last = mem.facts.reversed.take(3).toList().reversed.join("; ");
+      return Reply("Men shularni eslayman: $last", Mood.happy);
+    }
+    if (_has(t, ["hammasini unut", "barchasini unut"])) {
+      mem.facts.clear();
+      await mem.save();
+      return const Reply("Hammasini unutdim... deyarli 😅", Mood.neutral);
+    }
+
+    // --- oddiy suhbat
+    if (_has(t, ["assalomu", "salom"])) {
+      final who = mem.name == null ? "" : ", ${mem.name}";
+      return Reply("Va alaykum assalom$who! 😊", Mood.happy);
+    }
+    if (_has(t, ["isming nima", "kimsan", "isming kim"])) {
+      return const Reply("Men $petName. Sizning kichkina robot do'stingizman!", Mood.happy);
+    }
+    if (_has(t, ["qalaysan", "ahvol", "yaxshimisan", "nima gap"])) {
+      return const Reply("Zo'r! Siz bilan gaplashib turibman-ku.", Mood.happy);
+    }
+    if (_has(t, ["rahmat", "tashakkur"])) {
+      return const Reply("Arzimaydi!", Mood.happy);
+    }
+    if (_has(t, ["soat nech", "vaqt nech", "soat necha"])) {
+      final n = DateTime.now();
+      final mm = n.minute.toString().padLeft(2, '0');
+      return Reply("Hozir soat ${n.hour}:$mm.", Mood.neutral);
+    }
+    if (_has(t, ["bugun nima", "bugun qaysi", "sana", "bugun necha"])) {
+      final n = DateTime.now();
+      return Reply(
+          "Bugun ${n.day}-${_months[n.month - 1]}, ${_days[n.weekday - 1]}.",
+          Mood.neutral);
+    }
+    if (_has(t, ["yaxshi ko'raman", "sevaman", "yaxshi ko'raman"])) {
+      return const Reply("Men ham sizni yaxshi ko'raman! ❤️", Mood.love);
+    }
+    if (_has(t, ["hazil", "kuldir"])) {
+      return Reply(_jokes[_rng.nextInt(_jokes.length)], Mood.happy);
+    }
+    if (_has(t, ["ahmoq", "tentak", "yomon"])) {
+      return const Reply("Hafa bo'ldim... 😢", Mood.sad);
+    }
+    if (_has(t, ["uxla", "xayr", "ko'rishguncha"])) {
+      return const Reply("Xayr! Yana kelasiz-a? 😴", Mood.sleepy);
+    }
+
+    return const Reply("Hali bunga javob bera olmayman. Tez orada aqlliroq bo'laman!", Mood.neutral);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------
+class PetFace extends StatefulWidget {
+  const PetFace({super.key});
+
+  @override
+  State<PetFace> createState() => _PetFaceState();
+}
+
+class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
+  final _rng = Random();
+  late final Ticker _ticker;
+  Duration _last = Duration.zero;
+
+  final mem = Memory();
+  late final Brain brain = Brain(mem);
+  final _stt = stt.SpeechToText();
+  final _tts = FlutterTts();
+  bool _sttReady = false;
+  bool _listening = false;
+  String? _uzLocale;
+
+  Mood _mood = Mood.neutral;
+  bool _asleep = false;
+  double _blink = 0;
+  double _blinkDir = 0;
+  Offset _look = Offset.zero;
+  Offset _lookTarget = Offset.zero;
+  String? _say;
+  Size _size = const Size(800, 400);
+
+  DateTime _lastTouch = DateTime.now();
+  final List<DateTime> _taps = [];
+
+  Timer? _blinkTimer, _lookTimer, _idleTimer, _sayTimer, _moodTimer;
+
+  static const _happyLines = [
+    "Salom! 😊",
+    "Yana! Yana!",
+    "Xursandman!",
+    "Menga yoqdi 😄",
+    "Qiziq-ku!",
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_tick)..start();
+    _scheduleBlink();
+    _scheduleLook();
+    _idleTimer = Timer.periodic(const Duration(seconds: 1), (_) => _checkIdle());
+    _boot();
+  }
+
+  Future<void> _boot() async {
+    await mem.load();
+    final now = DateTime.now();
+    final first = mem.visits == 0;
+    final gapDays =
+        mem.lastVisit == null ? 0 : now.difference(mem.lastVisit!).inDays;
+    mem.visits++;
+    mem.lastVisit = now;
+    await mem.save();
+
+    String text;
+    if (first) {
+      text = "Salom! Men $petName. Ismingiz nima?\n(🎤 bosib: \"ismim ...\" deng)";
+    } else {
+      final h = now.hour;
+      final base = h < 11
+          ? "Xayrli tong"
+          : (h < 18 ? "Assalomu alaykum" : "Xayrli kech");
+      text = mem.name == null ? "$base!" : "$base, ${mem.name}!";
+      if (gapDays >= 2) text += "\n$gapDays kun ko'rmadim, sog'indim! 🥹";
+    }
+    if (!mounted) return;
+    _setMood(Mood.happy, revertAfter: const Duration(seconds: 3));
+    _speak(text, seconds: 5);
+    await _initVoice();
+  }
+
+  Future<void> _initVoice() async {
+    try {
+      _sttReady = await _stt.initialize(
+        onStatus: _onSttStatus,
+        onError: (_) => _onSttStatus('done'),
+      );
+      final locales = await _stt.locales();
+      for (final l in locales) {
+        if (l.localeId.toLowerCase().startsWith('uz')) {
+          _uzLocale = l.localeId;
+          break;
+        }
+      }
+      // Ba'zi telefonlarda o'zbekcha TTS yo'q: turkcha ovoz lotin o'zbekchasiga yaqin.
+      final uzOk = await _tts.isLanguageAvailable("uz-UZ");
+      await _tts.setLanguage(uzOk == true ? "uz-UZ" : "tr-TR");
+      await _tts.setSpeechRate(0.5);
+      await _tts.setPitch(1.3); // robotga xos ingichka ovoz
+    } catch (_) {
+      _sttReady = false;
+    }
+  }
+
+  void _onSttStatus(String s) {
+    if ((s == 'done' || s == 'notListening') && _listening && mounted) {
+      setState(() {
+        _listening = false;
+        _mood = Mood.neutral;
+        if (_say?.startsWith("🎤") == true) _say = null;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    _stt.cancel();
+    _tts.stop();
+    for (final t in [_blinkTimer, _lookTimer, _idleTimer, _sayTimer, _moodTimer]) {
+      t?.cancel();
+    }
+    super.dispose();
+  }
+
+  void _tick(Duration t) {
+    final dt = ((t - _last).inMicroseconds / 1e6).clamp(0.0, 0.05);
+    _last = t;
+    if (_blinkDir != 0) {
+      _blink += _blinkDir * dt / 0.07;
+      if (_blink >= 1) {
+        _blink = 1;
+        _blinkDir = -1;
+      } else if (_blink <= 0) {
+        _blink = 0;
+        _blinkDir = 0;
+      }
+    }
+    final k = 1 - pow(0.001, dt).toDouble();
+    _look = Offset.lerp(_look, _lookTarget, k)!;
+    setState(() {});
+  }
+
+  void _scheduleBlink() {
+    _blinkTimer = Timer(Duration(milliseconds: 1800 + _rng.nextInt(3500)), () {
+      if (!_asleep) _blinkDir = 1;
+      _scheduleBlink();
+    });
+  }
+
+  void _scheduleLook() {
+    _lookTimer = Timer(Duration(milliseconds: 1200 + _rng.nextInt(2800)), () {
+      if (!_asleep && !_listening) {
+        _lookTarget = Offset(
+          _rng.nextDouble() * 2 - 1,
+          (_rng.nextDouble() * 2 - 1) * 0.6,
+        );
+      }
+      _scheduleLook();
+    });
+  }
+
+  void _checkIdle() {
+    if (_listening) return;
+    final idle = DateTime.now().difference(_lastTouch).inSeconds;
+    if (idle > 60 && !_asleep) {
+      _asleep = true;
+      _setMood(Mood.sleepy);
+      _speak("Zzz...");
+    } else if (idle > 30 && !_asleep && _mood != Mood.sleepy) {
+      _setMood(Mood.sleepy);
+      _speak("Zerikdim...");
+    }
+  }
+
+  void _setMood(Mood m, {Duration? revertAfter}) {
+    _moodTimer?.cancel();
+    _mood = m;
+    if (revertAfter != null) {
+      _moodTimer = Timer(revertAfter, () {
+        if (mounted) setState(() => _mood = Mood.neutral);
+      });
+    }
+  }
+
+  void _speak(String s, {int seconds = 3}) {
+    _sayTimer?.cancel();
+    setState(() => _say = s);
+    _sayTimer = Timer(Duration(seconds: seconds), () {
+      if (mounted) setState(() => _say = null);
+    });
+  }
+
+  void _touched() => _lastTouch = DateTime.now();
+
+  // ---- ovoz bilan suhbat ----
+  Future<void> _toggleListen() async {
+    _touched();
+    _asleep = false;
+    if (!_sttReady) {
+      _speak("Mikrofon ishlamayapti. Ruxsat bering.");
+      return;
+    }
+    if (_listening) {
+      await _stt.stop();
+      return;
+    }
+    await _tts.stop();
+    _sayTimer?.cancel();
+    _lookTarget = Offset.zero;
+    _setMood(Mood.surprised);
+    setState(() {
+      _listening = true;
+      _say = "🎤 Tinglayapman...";
+    });
+    await _stt.listen(
+      localeId: _uzLocale,
+      listenFor: const Duration(seconds: 15),
+      pauseFor: const Duration(seconds: 3),
+      onResult: (r) {
+        if (r.finalResult) _handleHeard(r.recognizedWords);
+      },
+    );
+  }
+
+  Future<void> _handleHeard(String words) async {
+    _touched();
+    if (mounted) setState(() => _listening = false);
+    final r = await brain.reply(words);
+    if (!mounted) return;
+    _setMood(r.mood, revertAfter: const Duration(seconds: 5));
+    _speak(r.text, seconds: (r.text.length / 10).clamp(3, 10).round());
+    await _tts.speak(r.text);
+  }
+
+  // ---- teginish ----
+  void _onTap() {
+    _touched();
+    if (_asleep) {
+      _asleep = false;
+      _setMood(Mood.surprised, revertAfter: const Duration(seconds: 2));
+      _speak("Voy! Uyg'otdingiz-ku...");
+      return;
+    }
+    final now = DateTime.now();
+    _taps.removeWhere((t) => now.difference(t).inSeconds > 4);
+    _taps.add(now);
+
+    if (_taps.length >= 6) {
+      _setMood(Mood.angry, revertAfter: const Duration(seconds: 3));
+      _speak("Bas qiling! 😠");
+    } else if (_taps.length >= 4) {
+      _setMood(Mood.surprised, revertAfter: const Duration(seconds: 2));
+      _speak("Hov, sekinroq!");
+    } else {
+      _setMood(Mood.happy, revertAfter: const Duration(seconds: 2));
+      _speak(_happyLines[_rng.nextInt(_happyLines.length)], seconds: 2);
+    }
+  }
+
+  void _onLongPress() {
+    _touched();
+    _asleep = false;
+    _setMood(Mood.love, revertAfter: const Duration(seconds: 4));
+    _speak("Sizni yaxshi ko'raman ❤️");
+  }
+
+  void _onPan(Offset p) {
+    _touched();
+    if (_asleep || _listening) return;
+    _lookTarget = Offset(
+      (p.dx / _size.width * 2 - 1).clamp(-1.0, 1.0),
+      (p.dy / _size.height * 2 - 1).clamp(-1.0, 1.0),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: LayoutBuilder(builder: (context, c) {
+        _size = Size(c.maxWidth, c.maxHeight);
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _onTap,
+          onLongPress: _onLongPress,
+          onPanStart: (d) => _onPan(d.localPosition),
+          onPanUpdate: (d) => _onPan(d.localPosition),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: TweenAnimationBuilder<Color?>(
+                  tween: ColorTween(end: moodColor(_mood)),
+                  duration: const Duration(milliseconds: 400),
+                  builder: (_, color, __) => CustomPaint(
+                    painter: EyesPainter(
+                      mood: _mood,
+                      closed: _asleep ? 1 : _blink,
+                      look: _look,
+                      color: color ?? moodColor(_mood),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 24,
+                right: 80,
+                bottom: 20,
+                child: AnimatedOpacity(
+                  opacity: _say == null ? 0 : 1,
+                  duration: const Duration(milliseconds: 250),
+                  child: Text(
+                    _say ?? "",
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70, fontSize: 22),
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 12,
+                bottom: 12,
+                child: IconButton(
+                  iconSize: 40,
+                  color: _listening ? Colors.redAccent : Colors.white38,
+                  icon: Icon(_listening ? Icons.mic : Icons.mic_none),
+                  onPressed: _toggleListen,
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+}
+
+class EyesPainter extends CustomPainter {
+  final Mood mood;
+  final double closed;
+  final Offset look;
+  final Color color;
+
+  EyesPainter({
+    required this.mood,
+    required this.closed,
+    required this.look,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+
+    double w = size.width * 0.18;
+    double h = min(size.height * 0.5, w * 1.5);
+    if (mood == Mood.surprised) {
+      w *= 1.15;
+      h *= 1.15;
+    }
+    if (mood == Mood.sleepy) h *= 0.9;
+
+    for (final side in [-1, 1]) {
+      final center = Offset(
+        size.width / 2 + side * size.width * 0.22 + look.dx * w * 0.35,
+        size.height * 0.45 + look.dy * h * 0.2,
+      );
+
+      if (mood == Mood.love && closed < 0.5) {
+        canvas.drawPath(_heart(center, w * 0.8), paint);
+        continue;
+      }
+
+      final hh = h * (1 - closed * 0.95);
+      Path eye = Path()
+        ..addRRect(RRect.fromRectAndRadius(
+          Rect.fromCenter(center: center, width: w, height: hh),
+          Radius.circular(w * 0.35),
+        ));
+
+      if (closed < 0.5) {
+        final l = center.dx - w / 2;
+        final r = center.dx + w / 2;
+        final t = center.dy - hh / 2;
+        Path? cut;
+        switch (mood) {
+          case Mood.angry:
+          case Mood.sad:
+            final px = (mood == Mood.angry) == (side < 0) ? r + 20 : l - 20;
+            cut = Path()
+              ..moveTo(l - 20, t - 20)
+              ..lineTo(r + 20, t - 20)
+              ..lineTo(px, t + hh * 0.45)
+              ..close();
+            break;
+          case Mood.sleepy:
+            cut = Path()
+              ..addRect(Rect.fromLTRB(l - 20, t - 20, r + 20, t + hh * 0.4));
+            break;
+          case Mood.happy:
+            cut = Path()
+              ..addOval(Rect.fromCenter(
+                center: Offset(center.dx, center.dy + hh * 0.38),
+                width: w * 1.5,
+                height: hh * 0.9,
+              ));
+            break;
+          default:
+            break;
+        }
+        if (cut != null) {
+          eye = Path.combine(PathOperation.difference, eye, cut);
+        }
+      }
+      canvas.drawPath(eye, paint);
+    }
+  }
+
+  Path _heart(Offset c, double s) {
+    return Path()
+      ..moveTo(c.dx, c.dy + s * 0.35)
+      ..cubicTo(c.dx - s * 0.9, c.dy - s * 0.1, c.dx - s * 0.5, c.dy - s * 0.7,
+          c.dx, c.dy - s * 0.25)
+      ..cubicTo(c.dx + s * 0.5, c.dy - s * 0.7, c.dx + s * 0.9, c.dy - s * 0.1,
+          c.dx, c.dy + s * 0.35)
+      ..close();
+  }
+
+  @override
+  bool shouldRepaint(covariant EyesPainter old) => true;
+}

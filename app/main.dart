@@ -309,8 +309,9 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       // Ba'zi telefonlarda o'zbekcha TTS yo'q: turkcha ovoz lotin o'zbekchasiga yaqin.
       final uzOk = await _tts.isLanguageAvailable("uz-UZ");
       await _tts.setLanguage(uzOk == true ? "uz-UZ" : "tr-TR");
-      await _tts.setSpeechRate(0.5);
-      await _tts.setPitch(1.3); // robotga xos ingichka ovoz
+      // Web'da 1.0 oddiy tezlik, Android'da 0.5 oddiy tezlik.
+      await _tts.setSpeechRate(kIsWeb ? 1.0 : 0.5);
+      await _tts.setPitch(1.1); // biroz yumshoq, qo'rqinchli emas
     } catch (_) {
       _sttReady = false;
     }

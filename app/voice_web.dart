@@ -87,3 +87,28 @@ void webAishaSpeak(
     ((JSString e) => onError(e.toDart)).toJS,
   );
 }
+
+@JS('robotCapture')
+external void _capture(JSString facing, JSFunction onImage, JSFunction onError);
+
+@JS('robotMotionStart')
+external void _motionStart(JSFunction onShake, JSFunction onError);
+
+void webCapture(
+  String facing,
+  void Function(String base64Jpeg) onImage,
+  void Function(String error) onError,
+) {
+  _capture(
+    facing.toJS,
+    ((JSString b) => onImage(b.toDart)).toJS,
+    ((JSString e) => onError(e.toDart)).toJS,
+  );
+}
+
+void webMotionStart(void Function() onShake, void Function(String error) onError) {
+  _motionStart(
+    (() => onShake()).toJS,
+    ((JSString e) => onError(e.toDart)).toJS,
+  );
+}

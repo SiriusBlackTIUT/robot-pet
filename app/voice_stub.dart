@@ -31,3 +31,15 @@ void webAishaSpeak(
 ) {
   onError('not-supported');
 }
+
+void webCapture(
+  String facing,
+  void Function(String base64Jpeg) onImage,
+  void Function(String error) onError,
+) {
+  onError('not-supported');
+}
+
+void webMotionStart(void Function() onShake, void Function(String error) onError) {
+  onError('not-supported');
+}

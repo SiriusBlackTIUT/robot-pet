@@ -168,7 +168,7 @@ class Brain {
     return _smallTalk(t);
   }
 
-  Future<Reply> _ask(String userText) async {
+  String _system() {
     final facts = mem.facts.isEmpty
         ? ""
         : "Foydalanuvchi eslab qolishni so'ragan narsalar: ${mem.facts.join('; ')}.";
@@ -179,6 +179,11 @@ class Brain {
         "emoji va markdown ishlatma. Do'stona bo'l, kerak bo'lsa hazil qil. $who $facts "
         "Hozirgi vaqt: ${DateTime.now()}. "
         "Javobni FAQAT JSON ko'rinishida ber: {\"mood\":\"happy|sad|angry|sleepy|surprised|love|neutral\",\"text\":\"...\"}";
+    return system;
+  }
+
+  Future<Reply> _ask(String userText) async {
+    final system = _system();
 
     _history.add({"role": "user", "content": userText});
     while (_history.length > 8) {
@@ -207,6 +212,61 @@ class Brain {
           (m) => m.name == j["mood"],
           orElse: () => Mood.neutral,
         );
+      } catch (_) {}
+    }
+    return Reply(text, mood);
+  }
+
+  // Kamera: rasmni Gemini'ga yuborib, Robo nimani ko'rganini aytadi.
+  Future<Reply> see(String base64Jpeg) async {
+    final resp = await http.post(
+      Uri.parse(
+          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"),
+      headers: {
+        "x-goog-api-key": mem.geminiKey!,
+        "content-type": "application/json",
+      },
+      body: jsonEncode({
+        "systemInstruction": {
+          "parts": [
+            {"text": _system()}
+          ]
+        },
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "inline_data": {"mime_type": "image/jpeg", "data": base64Jpeg}
+              },
+              {"text": "Mana kameramdan rasm. Nimani ko'ryapsan? Qisqa va quvnoq ayt."}
+            ]
+          }
+        ],
+        "generationConfig": {
+          "maxOutputTokens": 800,
+          "responseMimeType": "application/json",
+        },
+      }),
+    );
+    if (resp.statusCode != 200) throw "HTTP ${resp.statusCode}";
+    final d = jsonDecode(utf8.decode(resp.bodyBytes));
+    final parts = d["candidates"][0]["content"]["parts"] as List;
+    final raw = parts.map((p) => p["text"] ?? "").join().trim();
+    _history.add({"role": "user", "content": "[kamera rasmini ko'rsatdim]"});
+    _history.add({"role": "assistant", "content": raw});
+    while (_history.length > 8) {
+      _history.removeAt(0);
+    }
+    var text = raw;
+    var mood = Mood.neutral;
+    final jm = RegExp(r"\{.*\}", dotAll: true).firstMatch(raw);
+    if (jm != null) {
+      try {
+        final j = jsonDecode(jm.group(0)!);
+        text = (j["text"] ?? raw).toString();
+        mood = Mood.values.firstWhere((m) => m.name == j["mood"],
+            orElse: () => Mood.neutral);
       } catch (_) {}
     }
     return Reply(text, mood);
@@ -785,9 +845,61 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
   }
 
+  bool _motionStarted = false;
+
+  void _startMotion() {
+    if (!kIsWeb || _motionStarted) return;
+    _motionStarted = true;
+    webvoice.webMotionStart(_onShake, (e) => _motionStarted = false);
+  }
+
+  void _onShake() {
+    if (!mounted) return;
+    _touched();
+    _asleep = false;
+    _setMood(Mood.surprised, revertAfter: const Duration(seconds: 3));
+    _speak("Voy-voy, boshim aylanyapti! 😵", seconds: 3);
+  }
+
+  Future<void> _see() async {
+    _touched();
+    _asleep = false;
+    _startMotion();
+    if (!kIsWeb) {
+      _speak("Kamera hozircha faqat web versiyada ishlaydi.");
+      return;
+    }
+    if (!(mem.geminiKey?.isNotEmpty ?? false)) {
+      _speak("Ko'rish uchun ⚙️ da Gemini kalitini kiriting.", seconds: 5);
+      return;
+    }
+    _setMood(Mood.surprised);
+    _speak("📸 Qarayapman...", seconds: 30);
+    webvoice.webCapture("environment", (b64) => _onSeen(b64), (e) {
+      if (!mounted) return;
+      _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
+      _speak("Kamera xatosi: $e\nBrauzerda kameraga ruxsat bering.", seconds: 6);
+    });
+  }
+
+  Future<void> _onSeen(String b64) async {
+    try {
+      final r = await brain.see(b64);
+      if (!mounted) return;
+      _setMood(r.mood, revertAfter: const Duration(seconds: 5));
+      _speak(r.text, seconds: (r.text.length / 10).clamp(3, 12).round());
+      await _speakAloud(r.text);
+    } catch (e) {
+      if (!mounted) return;
+      _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
+      _speak("Ko'ra olmadim: $e", seconds: 5);
+    }
+  }
+
   // ---- teginish ----
   void _onTap() {
     _touched();
+    _startMotion();
     if (_asleep) {
       _asleep = false;
       _setMood(Mood.surprised, revertAfter: const Duration(seconds: 2));
@@ -856,7 +968,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
               ),
               Positioned(
                 left: 24,
-                right: 190,
+                right: 240,
                 bottom: 20,
                 child: AnimatedOpacity(
                   opacity: _say == null ? 0 : 1,
@@ -878,6 +990,12 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                       color: Colors.white38,
                       icon: const Icon(Icons.settings),
                       onPressed: _openSettings,
+                    ),
+                    IconButton(
+                      iconSize: 34,
+                      color: Colors.white38,
+                      icon: const Icon(Icons.photo_camera),
+                      onPressed: _see,
                     ),
                     IconButton(
                       iconSize: 36,

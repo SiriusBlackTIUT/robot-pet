@@ -164,3 +164,64 @@
     }).catch(function (e) { onError(String(e)); });
   };
 })();
+
+// Kamera: bitta kadr olib, base64 JPEG qaytaradi.
+(function () {
+  window.robotCapture = function (facing, onImage, onError) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      onError('kamera qo\'llab-quvvatlanmaydi'); return;
+    }
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing || 'environment', width: { ideal: 960 } },
+      audio: false
+    }).then(function (stream) {
+      var v = document.createElement('video');
+      v.setAttribute('playsinline', '');
+      v.muted = true;
+      v.srcObject = stream;
+      return v.play().then(function () {
+        return new Promise(function (r) { setTimeout(r, 700); });
+      }).then(function () {
+        var w = v.videoWidth, h = v.videoHeight;
+        var k = Math.min(1, 640 / Math.max(w, h));
+        var c = document.createElement('canvas');
+        c.width = Math.round(w * k); c.height = Math.round(h * k);
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        onImage(c.toDataURL('image/jpeg', 0.7).split(',')[1]);
+      });
+    }).catch(function (e) { onError(String(e && e.name ? e.name : e)); });
+  };
+})();
+
+// Datchik: silkitishni sezadi (iPhone'da ruxsat so'raydi).
+(function () {
+  var started = false;
+  var lastShake = 0;
+  function begin(onShake) {
+    if (started) return;
+    started = true;
+    window.addEventListener('devicemotion', function (e) {
+      var a = e.accelerationIncludingGravity;
+      if (!a) return;
+      var m = Math.sqrt((a.x || 0) * (a.x || 0) + (a.y || 0) * (a.y || 0) + (a.z || 0) * (a.z || 0));
+      var now = Date.now();
+      if (Math.abs(m - 9.8) > 18 && now - lastShake > 2000) {
+        lastShake = now;
+        onShake();
+      }
+    });
+  }
+  window.robotMotionStart = function (onShake, onError) {
+    try {
+      if (typeof DeviceMotionEvent !== 'undefined' &&
+          typeof DeviceMotionEvent.requestPermission === 'function') {
+        DeviceMotionEvent.requestPermission().then(function (s) {
+          if (s === 'granted') begin(onShake); else onError('denied');
+        }).catch(function (e) { onError(String(e)); });
+      } else {
+        begin(onShake);
+      }
+    } catch (e) { onError(String(e)); }
+  };
+})();

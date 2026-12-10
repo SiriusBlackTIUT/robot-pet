@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+
+import 'voice_stub.dart' if (dart.library.js_interop) 'voice_web.dart' as webvoice;
 
 const petName = "Robo";
 
@@ -290,15 +293,17 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   Future<void> _initVoice() async {
     try {
-      _sttReady = await _stt.initialize(
-        onStatus: _onSttStatus,
-        onError: _onSttError,
-      );
-      final locales = await _stt.locales();
-      for (final l in locales) {
-        if (l.localeId.toLowerCase().startsWith('uz')) {
-          _uzLocale = l.localeId;
-          break;
+      if (!kIsWeb) {
+        _sttReady = await _stt.initialize(
+          onStatus: _onSttStatus,
+          onError: _onSttError,
+        );
+        final locales = await _stt.locales();
+        for (final l in locales) {
+          if (l.localeId.toLowerCase().startsWith('uz')) {
+            _uzLocale = l.localeId;
+            break;
+          }
         }
       }
       // Ba'zi telefonlarda o'zbekcha TTS yo'q: turkcha ovoz lotin o'zbekchasiga yaqin.
@@ -313,10 +318,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   void _onSttStatus(String s) {
     if ((s == 'done' || s == 'notListening') && _listening && mounted) {
-      setState(() {
-        _listening = false;
-        _mood = Mood.neutral;
-      });
+      setState(() => _listening = false);
       if (!_handled) {
         if (_heard.trim().isNotEmpty) {
           _handleHeard(_heard);
@@ -330,14 +332,66 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
   }
 
-  void _onSttError(dynamic e) {
+  void _onSttError(dynamic e) => _showMicError("${e.errorMsg}");
+
+  void _showMicError(String msg) {
     if (!mounted) return;
     _handled = true;
     setState(() {
       _listening = false;
       _mood = Mood.sad;
     });
-    _speak("Mikrofon xatosi: ${e.errorMsg}\n⌨️ bilan yozib ko'ring.", seconds: 7);
+    _speak("Mikrofon xatosi: $msg\n⌨️ bilan yozib ko'ring.", seconds: 7);
+  }
+
+  // Web: brauzerning o'z ovoz tanishi (Chrome). Plagin web'da "aborted" berdi.
+  void _toggleWebListen({String lang = "uz-UZ"}) {
+    if (!webvoice.webVoiceSupported) {
+      _speak("Bu brauzerda ovoz tanish yo'q. Chrome'da oching yoki ⌨️ dan foydalaning.",
+          seconds: 6);
+      return;
+    }
+    if (_listening) {
+      webvoice.webStopListen();
+      return;
+    }
+    _tts.stop();
+    _sayTimer?.cancel();
+    _heard = "";
+    _handled = false;
+    _lookTarget = Offset.zero;
+    _setMood(Mood.surprised);
+    setState(() {
+      _listening = true;
+      _say = "🎤 Tinglayapman...";
+    });
+    String? retryLang;
+    String? err;
+    webvoice.webListen(
+      lang,
+      (text, isFinal) {
+        _heard = text;
+        if (!_handled && mounted) setState(() => _say = "🎤 $text");
+        if (isFinal && !_handled) _handleHeard(text);
+      },
+      (e) {
+        if (e == 'language-not-supported' && lang.isNotEmpty) {
+          retryLang = "";
+        } else if (e != 'no-speech' && e != 'aborted') {
+          err = e;
+        }
+      },
+      () {
+        if (retryLang != null && !_handled) {
+          if (mounted) setState(() => _listening = false);
+          _toggleWebListen(lang: retryLang!);
+        } else if (err != null && !_handled) {
+          _showMicError(err!);
+        } else {
+          _onSttStatus('done');
+        }
+      },
+    );
   }
 
   Future<void> _typeMessage() async {
@@ -456,6 +510,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   Future<void> _toggleListen() async {
     _touched();
     _asleep = false;
+    if (kIsWeb) {
+      _toggleWebListen();
+      return;
+    }
     if (!_sttReady) {
       _speak("Mikrofon ishlamayapti. Ruxsat bering.");
       return;

@@ -25,7 +25,9 @@ jobs:
       - name: Create Flutter project and add sources
         run: |
           flutter create robot_pet --platforms=web
-          cp app/main.dart robot_pet/lib/main.dart
+          cp app/*.dart robot_pet/lib/
+          cp app/web_voice.js robot_pet/web/web_voice.js
+          sed -i 's#</head>#<script src="web_voice.js"></script></head>#' robot_pet/web/index.html
           cd robot_pet
           flutter pub add speech_to_text flutter_tts shared_preferences
       - name: Build web

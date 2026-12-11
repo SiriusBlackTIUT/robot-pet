@@ -32,7 +32,14 @@ jobs:
           flutter pub add speech_to_text flutter_tts shared_preferences http
       - name: Build web
         working-directory: robot_pet
-        run: flutter build web --release --base-href /robot-pet/
+        # GitHub Pages fayllarni brauzerda 10 daqiqa keshlaydi. Shuning uchun
+        # main.dart.js nomiga hash qo'shiladi, flutter_bootstrap.js va
+        # web_voice.js ga esa ?v=commit: har yangilanish darhol ko'rinadi.
+        run: |
+          flutter build web --release --base-href /robot-pet/ --web-content-hash \
+            --dart-define=BUILD=${GITHUB_SHA::7}
+          sed -i "s#flutter_bootstrap.js\"#flutter_bootstrap.js?v=${GITHUB_SHA::7}\"#; s#web_voice.js\"#web_voice.js?v=${GITHUB_SHA::7}\"#" build/web/index.html
+          grep -n "?v=" build/web/index.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: robot_pet/build/web

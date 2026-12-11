@@ -17,6 +17,8 @@ import 'hands.dart';
 import 'voice_stub.dart' if (dart.library.js_interop) 'voice_web.dart' as webvoice;
 
 const petName = "Robo";
+// Sayt qaysi versiyada ekanini ko'rish uchun (CI commit kodini beradi).
+const buildId = String.fromEnvironment("BUILD", defaultValue: "dev");
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -938,7 +940,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.grey[900],
-        title: const Text("Sozlamalar", style: TextStyle(color: Colors.white)),
+        title: const Text("Sozlamalar · $buildId",
+            style: TextStyle(color: Colors.white)),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,

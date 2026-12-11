@@ -485,6 +485,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   final _stt = stt.SpeechToText();
   final _tts = FlutterTts();
   bool _sttReady = false;
+  int _geminiVoiceFails = 0;
   bool _listening = false;
   String? _uzLocale;
   String _heard = "";
@@ -830,6 +831,16 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
             (mem.azureRegion?.isNotEmpty == true) ? mem.azureRegion! : "eastus";
         webvoice.webAzureSpeak(azure, region, "uz-UZ-MadinaNeural", text, () {},
             (e) => _tts.speak(text));
+        return;
+      }
+      // Aisha/Azure bo'lmasa: Gemini kaliti bilan o'zbekcha ovoz.
+      // Ketma-ket 2 marta ishlamasa, shu safar uchun oddiy ovozga o'tadi.
+      final gemini = mem.geminiKey ?? "";
+      if (gemini.isNotEmpty && _geminiVoiceFails < 2) {
+        webvoice.webGeminiSpeak(gemini, text, () => _geminiVoiceFails = 0, (e) {
+          _geminiVoiceFails++;
+          _tts.speak(text);
+        });
         return;
       }
     }

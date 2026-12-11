@@ -88,6 +88,24 @@ void webAishaSpeak(
   );
 }
 
+@JS('robotGeminiSpeak')
+external void _gemini(
+    JSString key, JSString text, JSFunction onDone, JSFunction onError);
+
+void webGeminiSpeak(
+  String key,
+  String text,
+  void Function() onDone,
+  void Function(String error) onError,
+) {
+  _gemini(
+    key.toJS,
+    text.toJS,
+    (() => onDone()).toJS,
+    ((JSString e) => onError(e.toDart)).toJS,
+  );
+}
+
 @JS('robotCapture')
 external void _capture(JSString facing, JSFunction onImage, JSFunction onError);
 

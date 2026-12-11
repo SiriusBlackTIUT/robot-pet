@@ -146,6 +146,102 @@
     }).catch(function (e) { onError(String(e)); });
   };
 
+  // ElevenLabs: eng tabiiy o'zbekcha ovoz (Eleven v4). Kalit sozlamalarda.
+  window.robotElevenSpeak = function (key, voiceId, text, onDone, onError) {
+    var models = ['eleven_v4_turbo', 'eleven_v4', 'eleven_v3'];
+    var voice = voiceId || 'JBFqnCBsd6RMkjVDRZzb';
+    function attempt(i, lastErr) {
+      if (i >= models.length) { onError(lastErr); return; }
+      fetch('https://api.elevenlabs.io/v1/text-to-speech/' + encodeURIComponent(voice) +
+          '?output_format=mp3_44100_128', {
+        method: 'POST',
+        headers: { 'xi-api-key': key, 'Content-Type': 'application/json', 'Accept': 'audio/mpeg' },
+        body: JSON.stringify({ text: text, model_id: models[i], language_code: 'uz' })
+      }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.blob();
+      }).then(function (b) {
+        return playBlob(b, onDone);
+      }).catch(function (e) {
+        var msg = String(e);
+        // Kalit yoki limit muammosi bo'lsa, boshqa modelni sinashdan foyda yo'q.
+        if (/HTTP (401|402|429)/.test(msg)) { onError(msg); return; }
+        attempt(i + 1, msg);
+      });
+    }
+    attempt(0, 'model yo\'q');
+  };
+
+  // Gemini TTS: o'zbek tilini biladi, Gemini kalitining o'zi yetadi.
+  // Avval yangi modelni, bo'lmasa preview modelni sinab ko'radi.
+  function findAudio(o) {
+    if (!o || typeof o !== 'object') return null;
+    var mt = String(o.mime_type || o.mimeType || '');
+    if (typeof o.data === 'string' && (o.type === 'audio' || mt.indexOf('audio') === 0)) {
+      return { data: o.data, mime: mt || 'audio/wav' };
+    }
+    for (var k in o) {
+      if (Object.prototype.hasOwnProperty.call(o, k)) {
+        var r = findAudio(o[k]);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+
+  function wavFromPcm(bytes, rate) {
+    var h = new ArrayBuffer(44), v = new DataView(h);
+    function s(o, t) { for (var i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); }
+    s(0, 'RIFF'); v.setUint32(4, 36 + bytes.length, true); s(8, 'WAVE');
+    s(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    s(36, 'data'); v.setUint32(40, bytes.length, true);
+    return new Blob([h, bytes], { type: 'audio/wav' });
+  }
+
+  window.robotGeminiSpeak = function (key, text, onDone, onError) {
+    var models = ['gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview'];
+    function attempt(i, lastErr) {
+      if (i >= models.length) { onError(lastErr); return; }
+      fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: models[i],
+          input: [{
+            type: 'user_input',
+            content: [{
+              type: 'text',
+              text: text,
+              annotations: [{ type: 'speech_metadata', style: "quvnoq, qiziquvchan kichkina robot, o'zbek tilida" }]
+            }]
+          }],
+          response_format: { type: 'audio' },
+          generation_config: { speech_config: [{ voice: 'Puck' }] }
+        })
+      }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      }).then(function (j) {
+        var a = findAudio(j);
+        if (!a) throw new Error('audio yo\'q');
+        var bin = atob(a.data);
+        var bytes = new Uint8Array(bin.length);
+        for (var n = 0; n < bin.length; n++) bytes[n] = bin.charCodeAt(n);
+        var blob = /l16|pcm/i.test(a.mime)
+          ? wavFromPcm(bytes, parseInt((a.mime.match(/rate=(\d+)/) || [0, 24000])[1], 10))
+          : new Blob([bytes], { type: a.mime.indexOf('audio/') === 0 ? a.mime : 'audio/wav' });
+        return playBlob(blob, onDone);
+      }).catch(function (e) {
+        var msg = String(e);
+        // Kalit xato bo'lsa, boshqa modelni sinashdan foyda yo'q.
+        if (/HTTP 40[13]/.test(msg)) { onError(msg); return; }
+        attempt(i + 1, msg);
+      });
+    }
+    attempt(0, 'model yo\'q');
+  };
+
   window.robotAzureSpeak = function (key, region, voice, text, onDone, onError) {
     var ssml = "<speak version='1.0' xml:lang='uz-UZ'><voice xml:lang='uz-UZ' name='" + voice + "'>" + esc(text) + "</voice></speak>";
     fetch('https://' + region + '.tts.speech.microsoft.com/cognitiveservices/v1', {

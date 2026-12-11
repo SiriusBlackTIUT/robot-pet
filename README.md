@@ -2,6 +2,15 @@
 
 Eilik uslubidagi ko'zli robot-uy hayvoni (Flutter). Web versiyasi GitHub Pages orqali ishlaydi.
 
+## Qo'llar
+
+Eilik ekranidagi kabi, Robo'ning qo'llari pastdan chiqib, kayfiyatiga mos ishora qiladi:
+salom-xayrda qo'l silkitadi, xursand bo'lsa qo'llarini ko'taradi, xafa bo'lsa ko'zini yopadi,
+jahli chiqsa mushtlarini silkitadi, tinglayotganda qo'li qulog'ida, o'ylayotganda iyagida,
+chap-o'ng o'yinida tomonni ko'rsatadi, siz yutsangiz qarsak chaladi. Kod: `app/hands.dart`.
+
+![Qo'llar](docs/hands.png)
+
 ## O'yinlar
 
 🎮 tugmasi yoki "o'ynaymiz" desangiz, o'yin menyusi ochiladi. O'yin nomini aytsangiz ham bo'ladi:

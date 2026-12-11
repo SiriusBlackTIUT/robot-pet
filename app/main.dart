@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import 'games.dart';
+import 'hands.dart';
 import 'voice_stub.dart' if (dart.library.js_interop) 'voice_web.dart' as webvoice;
 
 const petName = "Robo";
@@ -506,6 +507,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   bool _handled = true;
 
   Mood _mood = Mood.neutral;
+  final hands = HandState();
   bool _asleep = false;
   double _blink = 0;
   double _blinkDir = 0;
@@ -559,7 +561,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       if (gapDays >= 2) text += "\n$gapDays kun ko'rmadim, sog'indim! 🥹";
     }
     if (!mounted) return;
-    _setMood(Mood.happy, revertAfter: const Duration(seconds: 3));
+    _setMood(Mood.happy,
+        revertAfter: const Duration(seconds: 3), hand: Hand.wave);
     _speak(text, seconds: 5);
     await _initVoice();
   }
@@ -611,10 +614,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   void _showMicError(String msg) {
     if (!mounted) return;
     _handled = true;
-    setState(() {
-      _listening = false;
-      _mood = Mood.sad;
-    });
+    _setMood(Mood.sad);
+    setState(() => _listening = false);
     _speak("Mikrofon xatosi: $msg\n⌨️ bilan yozib ko'ring.", seconds: 7);
   }
 
@@ -634,7 +635,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _heard = "";
     _handled = false;
     _lookTarget = Offset.zero;
-    _setMood(Mood.surprised);
+    _setMood(Mood.surprised, hand: Hand.listen, handSeconds: 0);
     setState(() {
       _listening = true;
       _say = "🎤 Tinglayapman...";
@@ -728,6 +729,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     final k = 1 - pow(0.001, dt).toDouble();
     _look = Offset.lerp(_look, _lookTarget, k)!;
+    hands.tick(dt);
     setState(() {});
   }
 
@@ -763,9 +765,20 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
   }
 
-  void _setMood(Mood m, {Duration? revertAfter}) {
+  // hand berilmasa, kayfiyatga mos qo'l harakati o'ynaydi (hands.dart).
+  // handSeconds: 0 bo'lsa, qo'llar keyingi harakatgacha turadi.
+  void _setMood(Mood m,
+      {Duration? revertAfter, Hand? hand, double? handSeconds}) {
     _moodTimer?.cancel();
     _mood = m;
+    final h = hand ?? handForMood(m);
+    if (h == Hand.none) {
+      hands.stop();
+    } else {
+      final secs = handSeconds ??
+          ((revertAfter?.inMilliseconds ?? 2500) / 1000).clamp(1.2, 3.5);
+      hands.play(h, seconds: secs, side: _lrSide == 0 ? 1 : _lrSide);
+    }
     if (revertAfter != null) {
       _moodTimer = Timer(revertAfter, () {
         if (mounted) setState(() => _mood = Mood.neutral);
@@ -804,7 +817,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _heard = "";
     _handled = false;
     _lookTarget = Offset.zero;
-    _setMood(Mood.surprised);
+    _setMood(Mood.surprised, hand: Hand.listen, handSeconds: 0);
     setState(() {
       _listening = true;
       _say = "🎤 Tinglayapman...";
@@ -826,14 +839,32 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _touched();
     if (mounted) setState(() => _listening = false);
     if (_gameInput(words)) return;
-    if (mem.hasBrain) _speak("🤔 ...", seconds: 30);
+    if (mem.hasBrain) {
+      hands.play(Hand.think, seconds: 0);
+      _speak("🤔 ...", seconds: 30);
+    }
     final r = await brain.reply(words);
     if (!mounted) return;
-    _setMood(r.mood, revertAfter: const Duration(seconds: 5));
+    _setMood(r.mood,
+        revertAfter: const Duration(seconds: 5), hand: _replyHand(words, r));
     // Yangi narsa eslab qolgan bo'lsa, ekranda kichik belgi (ovozda aytilmaydi).
     _speak(r.learned ? "${r.text}\n💾 eslab qoldim" : r.text,
         seconds: (r.text.length / 10).clamp(3, 12).round());
     await _speakAloud(r.text);
+  }
+
+  // Salom/xayr bo'lsa qo'l silkitadi, javob topolmasa yelka qisadi.
+  Hand? _replyHand(String heard, Reply r) {
+    final h = heard.toLowerCase();
+    if (RegExp(r"salom|assalom|xayr|hayr|ko'rishguncha|alvido").hasMatch(h)) {
+      return Hand.wave;
+    }
+    final t = r.text.toLowerCase();
+    if (r.mood == Mood.neutral &&
+        RegExp(r"bilmayman|bera olmayman|tushunmadim").hasMatch(t)) {
+      return Hand.shrug;
+    }
+    return null;
   }
 
   Future<void> _speakAloud(String text) async {
@@ -964,7 +995,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       _speak("Ko'rish uchun ⚙️ da Gemini kalitini kiriting.", seconds: 5);
       return;
     }
-    _setMood(Mood.surprised);
+    _setMood(Mood.surprised, hand: Hand.think, handSeconds: 0);
     _speak("📸 Qarayapman...", seconds: 30);
     webvoice.webCapture("user", (b64) => _onSeen(b64), (e) {
       if (!mounted) return;
@@ -1137,12 +1168,12 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     if (!mounted || games.active != Game.reaction) return;
     _reactPhase = 1;
     _lookTarget = Offset.zero;
-    _setMood(Mood.angry);
+    _setMood(Mood.angry, hand: Hand.none);
     _speak("Tayyorlaning...", seconds: 10);
     _gameTimer = Timer(Duration(milliseconds: 1500 + _rng.nextInt(3000)), () {
       if (!mounted || games.active != Game.reaction) return;
       _reactPhase = 2;
-      _setMood(Mood.happy);
+      _setMood(Mood.happy, hand: Hand.none);
       _speak("HOZIR! 👆", seconds: 5);
       _sw
         ..reset()
@@ -1174,7 +1205,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     final ms = _sw.elapsedMilliseconds;
     _reactTimes.add(ms);
     if (_reactTimes.length < 3) {
-      _setMood(Mood.love);
+      _setMood(Mood.love, hand: Hand.clap, handSeconds: 1.5);
       _speak("$ms ms! ⚡", seconds: 2);
       _gameTimer = Timer(const Duration(milliseconds: 1800), _reactArm);
       setState(() {});
@@ -1198,7 +1229,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     if (!mounted || games.active != Game.leftRight) return;
     _lrSide = _rng.nextBool() ? 1 : -1;
     _lookTarget = Offset(_lrSide.toDouble(), 0);
-    _setMood(Mood.surprised);
+    _setMood(Mood.surprised,
+        hand: Hand.point, handSeconds: _lrWindowMs / 1000);
     _speak(_lrSide < 0 ? "⬅️ CHAP" : "O'NG ➡️", seconds: 2);
     _gameTimeout = Timer(Duration(milliseconds: _lrWindowMs), () {
       if (_lrSide != 0) _lrOver("Ulgurmadingiz!");
@@ -1217,7 +1249,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _lrScore++;
     _lrWindowMs = max(450, (_lrWindowMs * 0.9).round());
     _lookTarget = Offset.zero;
-    _setMood(Mood.happy);
+    _setMood(Mood.happy, hand: Hand.clap, handSeconds: 0.8);
     _speak("$_lrScore ✓", seconds: 1);
     setState(() {});
     _gameTimer = Timer(Duration(milliseconds: 500 + _rng.nextInt(700)), _lrNext);
@@ -1344,6 +1376,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                         closed: _asleep ? 1 : _blink,
                         look: _look,
                         color: color ?? moodColor(_mood),
+                        hands: hands,
                       ),
                     ),
                   ),
@@ -1458,12 +1491,14 @@ class EyesPainter extends CustomPainter {
   final double closed;
   final Offset look;
   final Color color;
+  final HandState? hands;
 
   EyesPainter({
     required this.mood,
     required this.closed,
     required this.look,
     required this.color,
+    this.hands,
   });
 
   @override
@@ -1535,6 +1570,8 @@ class EyesPainter extends CustomPainter {
       }
       canvas.drawPath(eye, paint);
     }
+    // Qo'llar ko'zlardan keyin: "ko'zini yopish" ishlashi uchun.
+    if (hands != null) paintHands(canvas, size, hands!, color);
   }
 
   Path _heart(Offset c, double s) {

@@ -157,7 +157,8 @@ class Reply {
   final String text;
   final Mood mood;
   final bool learned; // Robo bu suhbatdan yangi narsa eslab qoldimi
-  const Reply(this.text, this.mood, {this.learned = false});
+  final Hand? hand; // o'yinda qo'l bilan ko'rsatadigan ishora
+  const Reply(this.text, this.mood, {this.learned = false, this.hand});
 }
 
 class Brain {
@@ -845,8 +846,12 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     final r = await brain.reply(words);
     if (!mounted) return;
+    final h = _replyHand(words, r);
     _setMood(r.mood,
-        revertAfter: const Duration(seconds: 5), hand: _replyHand(words, r));
+        revertAfter: const Duration(seconds: 5),
+        hand: h,
+        handSeconds:
+            h == Hand.talk ? (r.text.length / 12).clamp(2.0, 10.0) : null);
     // Yangi narsa eslab qolgan bo'lsa, ekranda kichik belgi (ovozda aytilmaydi).
     _speak(r.learned ? "${r.text}\n💾 eslab qoldim" : r.text,
         seconds: (r.text.length / 10).clamp(3, 12).round());
@@ -864,6 +869,11 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
         RegExp(r"bilmayman|bera olmayman|tushunmadim").hasMatch(t)) {
       return Hand.shrug;
     }
+    if (RegExp(r"\b(zo'r|ajoyib|barakalla|qoyil|super)").hasMatch(t)) {
+      return Hand.thumb;
+    }
+    // Uzunroq gapda qo'llari bilan tushuntiradi.
+    if (r.mood == Mood.neutral && r.text.length > 40) return Hand.talk;
     return null;
   }
 
@@ -1041,7 +1051,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   void _gameSay(Reply r, {bool aloud = true}) {
     if (!mounted) return;
-    _setMood(r.mood, revertAfter: const Duration(seconds: 4));
+    _setMood(r.mood,
+        revertAfter: const Duration(seconds: 4),
+        hand: r.hand,
+        handSeconds: r.hand == null ? null : 2.8);
     _speak(r.text, seconds: (r.text.length / 10).clamp(3, 12).round());
     if (aloud) _speakAloud(_plain(r.text));
   }
@@ -1065,6 +1078,13 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       _gameSay(const Reply("Bu o'yinda ekranga teging!", Mood.neutral),
           aloud: false);
       return true;
+    }
+    if (games.active == Game.rps) {
+      final m = GameMaster.rpsMove(words);
+      if (m != null) {
+        _rpsRound(m);
+        return true;
+      }
     }
     final r = games.handle(words);
     if (r != null) {
@@ -1106,7 +1126,26 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     if (g != null) _startGame(g);
   }
 
+  // Tosh-qaychi-qog'oz: avval mushtlar 3 marta sakraydi ("tosh, qaychi,
+  // qog'oz!"), keyin Robo tanlaganini qo'lida ko'rsatadi.
+  bool _rpsBusy = false;
+  void _rpsRound(int you) {
+    if (_rpsBusy) return;
+    _rpsBusy = true;
+    _touched();
+    _setMood(Mood.neutral, hand: Hand.rpsShake, handSeconds: 0.9);
+    _speak("Tosh... qaychi... qog'oz!", seconds: 2);
+    _gameTimer = Timer(const Duration(milliseconds: 900), () {
+      _rpsBusy = false;
+      if (!mounted || games.active != Game.rps) return;
+      final r = games.rpsPlay(you);
+      setState(() {});
+      _gameSay(r);
+    });
+  }
+
   void _cancelGameTimers() {
+    _rpsBusy = false;
     _gameTimer?.cancel();
     _gameTimeout?.cancel();
     _sw.stop();
@@ -1130,7 +1169,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
         _reactTimes.clear();
         _gameSay(const Reply(
             "Chaqqonlik! Ko'zlarim qizil bo'lsa kuting, yashil bo'lishi bilan ekranga teging. 3 marta.",
-            Mood.happy));
+            Mood.happy,
+            hand: Hand.stop));
         _gameTimer = Timer(const Duration(seconds: 6), _reactArm);
         break;
       case Game.leftRight:
@@ -1138,15 +1178,17 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
         _lrScore = 0;
         _lrWindowMs = 1500;
         _gameSay(const Reply(
-            "Chap-o'ng! Men qaysi tomonga qarasam, ekranning o'sha tomoniga teging.",
-            Mood.happy));
+            "Chap-o'ng! Men qaysi tomonni ko'rsatsam, ekranning o'sha tomoniga teging.",
+            Mood.happy,
+            hand: Hand.ask));
         _gameTimer = Timer(const Duration(seconds: 6), _lrNext);
         break;
       case Game.parrot:
         games.active = g;
         _gameSay(const Reply(
             "To'tiqush bo'ldim! 🎤 bosib gapiring, men takrorlayman. Bas desangiz, to'xtayman.",
-            Mood.happy));
+            Mood.happy,
+            hand: Hand.blah));
         break;
       case Game.none:
         break;
@@ -1154,12 +1196,13 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     setState(() {});
   }
 
-  void _stopGame({String? text}) {
+  void _stopGame({String? text, Hand hand = Hand.wave}) {
     final sum = games.summary();
     _cancelGameTimers();
     games.active = Game.none;
     _lookTarget = Offset.zero;
-    _gameSay(Reply(text ?? "O'yin tugadi. $sum".trim(), Mood.happy));
+    _gameSay(Reply(text ?? "O'yin tugadi. $sum".trim(), Mood.happy,
+        hand: hand));
     setState(() {});
   }
 
@@ -1168,12 +1211,12 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     if (!mounted || games.active != Game.reaction) return;
     _reactPhase = 1;
     _lookTarget = Offset.zero;
-    _setMood(Mood.angry, hand: Hand.none);
+    _setMood(Mood.angry, hand: Hand.stop, handSeconds: 0);
     _speak("Tayyorlaning...", seconds: 10);
     _gameTimer = Timer(Duration(milliseconds: 1500 + _rng.nextInt(3000)), () {
       if (!mounted || games.active != Game.reaction) return;
       _reactPhase = 2;
-      _setMood(Mood.happy, hand: Hand.none);
+      _setMood(Mood.happy, hand: Hand.go, handSeconds: 0);
       _speak("HOZIR! 👆", seconds: 5);
       _sw
         ..reset()
@@ -1182,7 +1225,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
         if (!mounted || _reactPhase != 2) return;
         _reactPhase = 0;
         _sw.stop();
-        _setMood(Mood.sleepy);
+        _setMood(Mood.sleepy, hand: Hand.yawn, handSeconds: 1.8);
         _speak("Juda sekin! Yana bir marta.", seconds: 2);
         _gameTimer = Timer(const Duration(seconds: 2), _reactArm);
       });
@@ -1193,7 +1236,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     if (_reactPhase == 1) {
       _gameTimer?.cancel();
       _reactPhase = 0;
-      _setMood(Mood.surprised);
+      _setMood(Mood.surprised, hand: Hand.wag, handSeconds: 1.8);
       _speak("Shoshildingiz! 😅 Yashilni kuting.", seconds: 2);
       _gameTimer = Timer(const Duration(seconds: 2), _reactArm);
       return;
@@ -1220,7 +1263,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     _stopGame(
         text: "O'rtacha $avg ms, eng tezi $best ms. "
-            "${record ? "Yangi rekord! 🏆" : "Rekord: ${mem.bestReactMs} ms."}");
+            "${record ? "Yangi rekord! 🏆" : "Rekord: ${mem.bestReactMs} ms."}",
+        hand: record ? Hand.cheer : Hand.thumb);
   }
 
   // Chap-o'ng (Eilik'dagi "Left-Right" kabi): Robo bir tomonga qaraydi,
@@ -1249,7 +1293,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _lrScore++;
     _lrWindowMs = max(450, (_lrWindowMs * 0.9).round());
     _lookTarget = Offset.zero;
-    _setMood(Mood.happy, hand: Hand.clap, handSeconds: 0.8);
+    _setMood(Mood.happy, hand: Hand.thumb, handSeconds: 0.6);
     _speak("$_lrScore ✓", seconds: 1);
     setState(() {});
     _gameTimer = Timer(Duration(milliseconds: 500 + _rng.nextInt(700)), _lrNext);
@@ -1264,7 +1308,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     _stopGame(
         text: "$why Natija: $_lrScore. "
-            "${record ? "Yangi rekord! 🏆" : "Rekord: ${mem.bestLeftRight}."}");
+            "${record ? "Yangi rekord! 🏆" : "Rekord: ${mem.bestLeftRight}."}",
+        hand: record ? Hand.cheer : Hand.wag);
   }
 
   // Tez reaksiya uchun teginishni darhol (barmoq tekkan zahoti) olamiz.
@@ -1284,7 +1329,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   // To'tiqush: eshitganini ingichka robot ovozida qaytaradi.
   Future<void> _parrot(String words) async {
-    _setMood(Mood.happy, revertAfter: const Duration(seconds: 3));
+    _setMood(Mood.happy,
+        revertAfter: const Duration(seconds: 3),
+        hand: Hand.blah,
+        handSeconds: (0.8 + words.length * 0.09).clamp(1.2, 6.0));
     _speak("🦜 $words", seconds: 4);
     await _tts.setPitch(1.9);
     await _tts.speak(words);
@@ -1413,9 +1461,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                           TextButton(
                             onPressed: () {
                               _touched();
-                              final r = games.rpsPlay(i);
-                              setState(() {});
-                              _gameSay(r);
+                              _rpsRound(i);
                             },
                             child: Text(
                               GameMaster.rpsNames[i].split(" ").last,

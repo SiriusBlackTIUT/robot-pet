@@ -11,6 +11,16 @@ chap-o'ng o'yinida tomonni ko'rsatadi, siz yutsangiz qarsak chaladi. Kod: `app/h
 
 ![Qo'llar](docs/hands.png)
 
+O'yinlarda qo'llar ham o'ynaydi:
+- **Tosh-qaychi-qog'oz:** mushtlar 3 marta sakraydi, keyin Robo tanlaganini qo'lida ko'rsatadi.
+- **Topishmoq:** kaftlarini ochib so'raydi, xato bo'lsa barmog'ini silkitadi, yordamda "aha!" deb barmoq ko'taradi, topsangiz qarsak.
+- **Son topish:** barmog'i bilan tepaga (kattaroq) yoki pastga (kichikroq) ko'rsatadi.
+- **Chaqqonlik:** qizilda "kuting" deb kaftlarini ko'taradi, yashilda barmoqlari bilan ekranni ko'rsatadi.
+- **Chap-o'ng:** barmog'i bilan tomonni ko'rsatadi, to'g'ri bossangiz bosh barmog'ini ko'taradi.
+- **To'tiqush:** takrorlayotganda qo'li og'izdek ochilib-yopiladi.
+
+![O'yindagi qo'llar](docs/hand-games.png)
+
 ## O'yinlar
 
 🎮 tugmasi yoki "o'ynaymiz" desangiz, o'yin menyusi ochiladi. O'yin nomini aytsangiz ham bo'ladi:

@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'hands.dart' show Hand;
 import 'main.dart' show Mood, Reply;
 
 // ---------------------------------------------------------------------------
@@ -134,17 +135,19 @@ class GameMaster {
         rpsMe = 0;
         return const Reply(
             "Tosh, qaychi, qog'oz! Ayting yoki yuqoridagi tugmani bosing.",
-            Mood.happy);
+            Mood.happy,
+            hand: Hand.rpsShake);
       case Game.riddle:
         riddleScore = 0;
         _order = List.generate(riddles.length, (i) => i)..shuffle(_rng);
         _pos = -1;
-        return Reply("Topishmoq! ${_nextRiddle()}", Mood.happy);
+        return Reply("Topishmoq! ${_nextRiddle()}", Mood.happy, hand: Hand.ask);
       case Game.guess:
         _secret = 1 + _rng.nextInt(100);
         _guesses = 0;
         return const Reply(
-            "1 dan 100 gacha bir son o'yladim. Toping-chi!", Mood.happy);
+            "1 dan 100 gacha bir son o'yladim. Toping-chi!", Mood.happy,
+            hand: Hand.ask);
       default:
         return const Reply("", Mood.neutral);
     }
@@ -173,7 +176,8 @@ class GameMaster {
       case Game.rps:
         final m = rpsMove(raw);
         if (m == null) {
-          return const Reply("Tosh, qaychi yoki qog'oz deng.", Mood.neutral);
+          return const Reply("Tosh, qaychi yoki qog'oz deng.", Mood.neutral,
+              hand: Hand.shrug);
         }
         return rpsPlay(m);
       case Game.riddle:
@@ -196,19 +200,23 @@ class GameMaster {
     return hits.length == 1 ? hits.first : null;
   }
 
+  // Robo tanlagan narsa qo'lida ko'rsatiladi.
+  static const rpsHands = [Hand.rock, Hand.scissors, Hand.paper];
+
   Reply rpsPlay(int you) {
     final me = _rng.nextInt(3);
+    final h = rpsHands[me];
     final mine = "Men: ${rpsNames[me]}.";
     if (me == you) {
-      return Reply("$mine Durang! $rpsYou : $rpsMe", Mood.surprised);
+      return Reply("$mine Durang! $rpsYou : $rpsMe", Mood.surprised, hand: h);
     }
     // tosh qaychini, qaychi qog'ozni, qog'oz toshni yengadi
     if ((you + 1) % 3 == me) {
       rpsYou++;
-      return Reply("$mine Siz yutdingiz! $rpsYou : $rpsMe", Mood.sad);
+      return Reply("$mine Siz yutdingiz! $rpsYou : $rpsMe", Mood.sad, hand: h);
     }
     rpsMe++;
-    return Reply("$mine Men yutdim! $rpsYou : $rpsMe", Mood.happy);
+    return Reply("$mine Men yutdim! $rpsYou : $rpsMe", Mood.happy, hand: h);
   }
 
   // ---- topishmoq
@@ -226,10 +234,12 @@ class GameMaster {
     final r = riddles[_order[_pos]];
     final f = flat(raw);
     if (_has(f, ["bilmayman", "taslim", "javobi", "aytib ber", "ayting"])) {
-      return Reply("Javobi: ${r.answer}! Keyingisi: ${_nextRiddle()}", Mood.happy);
+      return Reply("Javobi: ${r.answer}! Keyingisi: ${_nextRiddle()}", Mood.happy,
+          hand: Hand.idea);
     }
     if (_has(f, ["keyingi", "boshqa", "otkazib"])) {
-      return Reply("Mayli, boshqasi: ${_nextRiddle()}", Mood.neutral);
+      return Reply("Mayli, boshqasi: ${_nextRiddle()}", Mood.neutral,
+          hand: Hand.ask);
     }
     final words = [for (final w in f.split(" ")) w.replaceAll(RegExp(r"mi$"), "")];
     final ok = r.accept.any((a) =>
@@ -237,19 +247,23 @@ class GameMaster {
     if (ok) {
       riddleScore++;
       return Reply(
-          "To'g'ri, bu ${r.answer}! Keyingisi: ${_nextRiddle()}", Mood.love);
+          "To'g'ri, bu ${r.answer}! Keyingisi: ${_nextRiddle()}", Mood.love,
+          hand: Hand.clap);
     }
     _tries++;
     if (_tries >= 3) {
       return Reply(
-          "Javobi: ${r.answer}. Keyingisi: ${_nextRiddle()}", Mood.happy);
+          "Javobi: ${r.answer}. Keyingisi: ${_nextRiddle()}", Mood.happy,
+          hand: Hand.idea);
     }
     if (_tries == 2) {
       return Reply(
           "Yo'q. Yordam: birinchi harfi \"${r.answer[0].toUpperCase()}\".",
-          Mood.neutral);
+          Mood.neutral,
+          hand: Hand.idea);
     }
-    return const Reply("Yo'q, yana o'ylab ko'ring.", Mood.neutral);
+    return const Reply("Yo'q, yana o'ylab ko'ring.", Mood.neutral,
+        hand: Hand.wag);
   }
 
   // ---- son topish
@@ -279,16 +293,22 @@ class GameMaster {
   Reply _guess(String raw) {
     final n = number(raw);
     if (n == null || n < 1 || n > 100) {
-      return const Reply("1 dan 100 gacha son ayting.", Mood.neutral);
+      return const Reply("1 dan 100 gacha son ayting.", Mood.neutral,
+          hand: Hand.shrug);
     }
     _guesses++;
-    if (n < _secret) return Reply("$n dan kattaroq!", Mood.neutral);
-    if (n > _secret) return Reply("$n dan kichikroq!", Mood.neutral);
+    if (n < _secret) {
+      return Reply("$n dan kattaroq!", Mood.neutral, hand: Hand.up);
+    }
+    if (n > _secret) {
+      return Reply("$n dan kichikroq!", Mood.neutral, hand: Hand.down);
+    }
     final t = _guesses;
     _secret = 1 + _rng.nextInt(100);
     _guesses = 0;
     return Reply(
         "Topdingiz, $n! $t ta urinishda. Yangi son o'yladim, yana toping!",
-        Mood.love);
+        Mood.love,
+        hand: Hand.clap);
   }
 }

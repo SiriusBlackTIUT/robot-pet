@@ -230,7 +230,8 @@ class Brain {
     return Reply(text, mood, learned: learned);
   }
 
-  Future<Reply> reply(String raw) async {
+  // image: jonli ko'z yoniq bo'lsa, gap bilan birga ketadigan hozirgi kadr.
+  Future<Reply> reply(String raw, {String? image}) async {
     final t = _norm(raw);
     if (t.isEmpty) return const Reply("Eshitmadim, yana aytasizmi?", Mood.sad);
 
@@ -241,7 +242,7 @@ class Brain {
     // Claude kaliti bo'lsa, qolgan hamma gapga Claude javob beradi.
     if (mem.hasBrain) {
       try {
-        return await _ask(raw.trim());
+        return await _ask(raw.trim(), image: image);
       } catch (e) {
         final msg = "$e".contains("429")
             ? "Juda tez-tez so'radingiz, biroz kuting."
@@ -273,15 +274,22 @@ class Brain {
     return system;
   }
 
-  Future<Reply> _ask(String userText) async {
-    final system = _system();
+  Future<Reply> _ask(String userText, {String? image}) async {
+    var system = _system();
+    final withImage = image != null &&
+        image.isNotEmpty &&
+        (mem.geminiKey?.isNotEmpty ?? false);
+    if (withImage) {
+      system += " Gapga hozir kamerangdan (ko'zingdan) ko'rayotgan kadr ham qo'shilgan. "
+          "Savol ko'rinishga tegishli bo'lsa, unga tayanib javob ber; aks holda rasmni tasvirlama.";
+    }
 
     _history.add({"role": "user", "content": userText});
     _trimHistory();
     String raw;
     try {
       raw = (mem.geminiKey?.isNotEmpty ?? false)
-          ? await _askGemini(system)
+          ? await _askGemini(system, image: withImage ? image : null)
           : await _askClaude(system);
     } catch (e) {
       _history.removeLast();
@@ -293,7 +301,10 @@ class Brain {
   }
 
   // Kamera: rasmni Gemini'ga yuborib, Robo nimani ko'rganini aytadi.
-  Future<Reply> see(String base64Jpeg) async {
+  // Rasm kichik (384px) va past aniqlikda yuboriladi: javob tezroq keladi.
+  Future<Reply> see(String base64Jpeg,
+      {String ask = "Mana kameramdan rasm. Nimani ko'ryapsan? Qisqa va quvnoq ayt.",
+      String note = "[kamera rasmini ko'rsatdim]"}) async {
     final raw = (await _geminiGenerate({
       "systemInstruction": {
         "parts": [
@@ -307,7 +318,7 @@ class Brain {
             {
               "inline_data": {"mime_type": "image/jpeg", "data": base64Jpeg}
             },
-            {"text": "Mana kameramdan rasm. Nimani ko'ryapsan? Qisqa va quvnoq ayt."}
+            {"text": ask}
           ]
         }
       ],
@@ -315,16 +326,17 @@ class Brain {
         "maxOutputTokens": 800,
         "responseMimeType": "application/json",
       },
-    }))
+    }, fast: true))
         .trim();
-    _history.add({"role": "user", "content": "[kamera rasmini ko'rsatdim]"});
+    _history.add({"role": "user", "content": note});
     _history.add({"role": "assistant", "content": raw});
     _trimHistory();
     return _parse(raw);
   }
 
   // Bepul: Google AI Studio kaliti (karta shart emas).
-  Future<String> _askGemini(String system) {
+  Future<String> _askGemini(String system, {String? image}) {
+    final last = _history.length - 1;
     return _geminiGenerate({
       "systemInstruction": {
         "parts": [
@@ -332,11 +344,15 @@ class Brain {
         ]
       },
       "contents": [
-        for (final h in _history)
+        for (var i = 0; i <= last; i++)
           {
-            "role": h["role"] == "assistant" ? "model" : "user",
+            "role": _history[i]["role"] == "assistant" ? "model" : "user",
             "parts": [
-              {"text": h["content"]}
+              if (i == last && image != null)
+                {
+                  "inline_data": {"mime_type": "image/jpeg", "data": image}
+                },
+              {"text": _history[i]["content"]}
             ]
           }
       ],
@@ -344,24 +360,48 @@ class Brain {
         "maxOutputTokens": 800,
         "responseMimeType": "application/json",
       },
-    });
+    }, fast: image != null);
+  }
+
+  // Tez rejim: rasm past aniqlikda (kam token) va model uzoq o'ylamaydi.
+  // Model bu sozlamalarni qabul qilmasa (HTTP 400), ularsiz qayta so'raladi.
+  static bool _fastRejected = false;
+  Map<String, dynamic> _withFast(Map<String, dynamic> body) {
+    final gc = Map<String, dynamic>.from(body["generationConfig"] ?? {});
+    gc["mediaResolution"] = "MEDIA_RESOLUTION_LOW";
+    gc["thinkingConfig"] = {"thinkingLevel": "minimal"};
+    return {...body, "generationConfig": gc};
   }
 
   // Bir model band (503) yoki limitda (429) bo'lsa, keyingisiga o'tadi.
-  Future<String> _geminiGenerate(Map<String, dynamic> body) async {
+  Future<String> _geminiGenerate(Map<String, dynamic> body,
+      {bool fast = false}) async {
     const models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
     String lastErr = "noma'lum xato";
     for (var round = 0; round < 2; round++) {
       for (final model in models) {
-        final resp = await http.post(
+        final useFast = fast && !_fastRejected;
+        var resp = await http.post(
           Uri.parse(
               "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"),
           headers: {
             "x-goog-api-key": mem.geminiKey!,
             "content-type": "application/json",
           },
-          body: jsonEncode(body),
+          body: jsonEncode(useFast ? _withFast(body) : body),
         );
+        if (useFast && resp.statusCode == 400) {
+          _fastRejected = true;
+          resp = await http.post(
+            Uri.parse(
+                "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"),
+            headers: {
+              "x-goog-api-key": mem.geminiKey!,
+              "content-type": "application/json",
+            },
+            body: jsonEncode(body),
+          );
+        }
         if (resp.statusCode == 200) {
           final d = jsonDecode(utf8.decode(resp.bodyBytes));
           final parts = d["candidates"][0]["content"]["parts"] as List;
@@ -708,6 +748,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _ticker.dispose();
     _stt.cancel();
     _tts.stop();
+    webvoice.webEyeStop();
     for (final t in [
       _blinkTimer, _lookTimer, _idleTimer, _sayTimer, _moodTimer,
       _gameTimer, _gameTimeout,
@@ -745,7 +786,12 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   void _scheduleLook() {
     _lookTimer = Timer(Duration(milliseconds: 1200 + _rng.nextInt(2800)), () {
-      if (!_asleep && !_listening && !_inGame) {
+      final tracking = _eyeOn &&
+          DateTime.now()
+                  .difference(_faceSeen.isAfter(_motionSeen) ? _faceSeen : _motionSeen)
+                  .inMilliseconds <
+              1500;
+      if (!_asleep && !_listening && !_inGame && !tracking) {
         _lookTarget = Offset(
           _rng.nextDouble() * 2 - 1,
           (_rng.nextDouble() * 2 - 1) * 0.6,
@@ -756,6 +802,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   }
 
   void _checkIdle() {
+    _checkFace();
     if (_listening || _inGame) return;
     final idle = DateTime.now().difference(_lastTouch).inSeconds;
     if (idle > 60 && !_asleep) {
@@ -841,12 +888,21 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _handled = true;
     _touched();
     if (mounted) setState(() => _listening = false);
+    if (_eyeCommand(words)) return;
     if (_gameInput(words)) return;
     if (mem.hasBrain) {
       hands.play(Hand.think, seconds: 0);
       _speak("🤔 ...", seconds: 30);
     }
-    final r = await brain.reply(words);
+    // Ko'z yoniq bo'lsa, hozirgi kadr gap bilan birga ketadi: alohida
+    // rasmga olish shart emas ("bu nima?" deyish kifoya).
+    _thinking = true;
+    final Reply r;
+    try {
+      r = await brain.reply(words, image: _eyeFrame());
+    } finally {
+      _thinking = false;
+    }
     if (!mounted) return;
     final h = _replyHand(words, r);
     _setMood(r.mood,
@@ -996,6 +1052,31 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _speak("Voy-voy, boshim aylanyapti! 😵", seconds: 3);
   }
 
+  // ---- jonli ko'z ----
+  // 📷 bosilganda kamera ochiq qoladi: yuzni telefonning o'zida kuzatadi
+  // (ko'zlar odamga ergashadi, kelganda salomlashadi). Gemini'ga faqat
+  // kerak paytda kichik kadr ketadi: gapirganingizda gap bilan birga.
+  bool _eyeOn = false;
+  bool _eyeStarting = false;
+  bool _firstLook = false;
+  bool _thinking = false; // AI javobini kutyapti
+  int _faceHits = 0;
+  bool _facePresent = false;
+  DateTime _faceSeen = DateTime(2000);
+  DateTime _motionSeen = DateTime(2000);
+  DateTime _faceSince = DateTime(2000);
+  DateTime? _faceGone;
+  DateTime _closeSaid = DateTime(2000);
+
+  bool get _hasGemini => mem.geminiKey?.isNotEmpty ?? false;
+
+  // Gap bilan birga ketadigan hozirgi kadr (ko'z yoniq va Gemini kaliti bo'lsa).
+  String? _eyeFrame() {
+    if (!_eyeOn || !_hasGemini) return null;
+    final f = webvoice.webEyeSnap();
+    return f.isEmpty ? null : f;
+  }
+
   Future<void> _see() async {
     _touched();
     _asleep = false;
@@ -1004,22 +1085,68 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       _speak("Kamera hozircha faqat web versiyada ishlaydi.");
       return;
     }
-    if (!(mem.geminiKey?.isNotEmpty ?? false)) {
-      _speak("Ko'rish uchun ⚙️ da Gemini kalitini kiriting.", seconds: 5);
+    if (_eyeOn || _eyeStarting) {
+      _eyeOff();
       return;
     }
+    _eyeStarting = true;
+    _firstLook = false;
     _setMood(Mood.surprised, hand: Hand.think, handSeconds: 0);
-    _speak("📸 Qarayapman...", seconds: 30);
-    webvoice.webCapture("user", (b64) => _onSeen(b64), (e) {
+    _speak("👀 Ko'zimni ochyapman...", seconds: 10);
+    webvoice.webEyeStart("user", _onFace, _onEyeReady, (e) {
       if (!mounted) return;
+      final wasOn = _eyeOn || _eyeStarting;
+      _eyeOn = false;
+      _eyeStarting = false;
+      _facePresent = false;
+      setState(() {});
+      if (!wasOn) return;
       _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
       _speak("Kamera xatosi: $e\nBrauzerda kameraga ruxsat bering.", seconds: 6);
     });
   }
 
-  Future<void> _onSeen(String b64) async {
+  void _eyeOff({bool quiet = false}) {
+    webvoice.webEyeStop();
+    _eyeOn = false;
+    _eyeStarting = false;
+    _facePresent = false;
+    _faceHits = 0;
+    _lookTarget = Offset.zero;
+    setState(() {});
+    if (!quiet) {
+      _setMood(Mood.sleepy, revertAfter: const Duration(seconds: 2));
+      _speak("Ko'zimni yumdim 🙈", seconds: 2);
+    }
+  }
+
+  void _onEyeReady(String kind) {
+    if (!mounted) return;
+    _eyeOn = true;
+    _eyeStarting = false;
+    setState(() {});
+    if (_firstLook) return;
+    _firstLook = true;
+    if (_hasGemini) {
+      // Kamera ochildi: darhol bitta tez qarash.
+      Timer(const Duration(milliseconds: 400), _lookNow);
+    } else {
+      _setMood(Mood.happy, revertAfter: const Duration(seconds: 3));
+      _speak("Ko'zim ochiq! Sizga qarab turaman 👀\n"
+          "(⚙️ da Gemini kaliti bo'lsa, ko'rganimni ham aytaman)", seconds: 6);
+    }
+  }
+
+  // Ochiq kameradan kadr olib, darhol Gemini'ga yuboradi (kutish yo'q).
+  Future<void> _lookNow({String? ask}) async {
+    if (!mounted || !_eyeOn || _thinking) return;
+    final b64 = webvoice.webEyeSnap();
+    if (b64.isEmpty) return;
+    _thinking = true;
+    _setMood(Mood.surprised, hand: Hand.think, handSeconds: 0);
+    _speak("📸 Qarayapman...", seconds: 30);
     try {
-      final r = await brain.see(b64);
+      final r = ask == null ? await brain.see(b64) : await brain.see(b64, ask: ask);
       if (!mounted) return;
       _setMood(r.mood, revertAfter: const Duration(seconds: 5));
       _speak(r.text, seconds: (r.text.length / 10).clamp(3, 12).round());
@@ -1028,7 +1155,111 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       if (!mounted) return;
       _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
       _speak("Ko'ra olmadim: $e", seconds: 5);
+    } finally {
+      _thinking = false;
     }
+  }
+
+  // Har ~0.1 soniyada: yuz (yoki harakat) qayerda ekanini oladi.
+  void _onFace(double x, double y, double size, int faces) {
+    if (!mounted || !_eyeOn) return;
+    final now = DateTime.now();
+    final follow = !_tapGame;
+    if (faces > 0) {
+      _faceSeen = now;
+      if (follow && !(_asleep && !_facePresent)) {
+        _lookTarget = Offset(x.clamp(-1.0, 1.0), (y * 0.8).clamp(-1.0, 1.0));
+      }
+      if (!_facePresent && ++_faceHits >= 2) {
+        _facePresent = true;
+        _faceSince = now;
+        _onFaceAppear();
+      }
+      if (_facePresent &&
+          size > 0.55 &&
+          !_busy &&
+          now.difference(_closeSaid).inSeconds > 20) {
+        _closeSaid = now;
+        _setMood(Mood.surprised, revertAfter: const Duration(seconds: 2));
+        _speak("Juda yaqin! 😳", seconds: 2);
+      }
+    } else if (faces < 0) {
+      // Yuz topilmadi, lekin harakat bor: ko'zlar harakatga qaraydi.
+      _motionSeen = now;
+      if (follow && !_asleep && now.difference(_faceSeen).inMilliseconds > 1000) {
+        _lookTarget = Offset(x.clamp(-1.0, 1.0), (y * 0.6).clamp(-1.0, 1.0));
+      }
+    } else {
+      _faceHits = 0;
+    }
+  }
+
+  bool get _busy => _thinking || _listening || _inGame;
+
+  void _onFaceAppear() {
+    final now = DateTime.now();
+    final away = _faceGone == null ? 9999 : now.difference(_faceGone!).inSeconds;
+    _touched();
+    if (_asleep) {
+      _asleep = false;
+      _setMood(Mood.happy,
+          revertAfter: const Duration(seconds: 3), hand: Hand.wave);
+      _speak("Voy, keldingizmi! 😊", seconds: 3);
+      return;
+    }
+    if (_busy || away < 20) return;
+    final hi = mem.name == null ? "Salom! 👋" : "Salom, ${mem.name}! 👋";
+    _setMood(Mood.happy, revertAfter: const Duration(seconds: 3), hand: Hand.wave);
+    _speak(hi, seconds: 3);
+    // Uzoq yo'q bo'lgan bo'lsa, ovoz chiqarib ham salomlashadi.
+    if (away >= 60 && _faceGone != null) _speakAloud(_plain(hi));
+  }
+
+  void _onFaceLeave() {
+    final now = DateTime.now();
+    final stayed = now.difference(_faceSince).inSeconds;
+    _faceGone = now;
+    if (_busy || _asleep || stayed < 5) return;
+    _setMood(Mood.sad, revertAfter: const Duration(seconds: 2));
+    _speak("Qayerga ketdingiz? 👀", seconds: 2);
+  }
+
+  // Har soniyada (_checkIdle dan): yuz ketdimi, tekshiradi.
+  void _checkFace() {
+    if (!_eyeOn) return;
+    final now = DateTime.now();
+    if (_facePresent) {
+      if (now.difference(_faceSeen).inMilliseconds > 1500) {
+        _facePresent = false;
+        _faceHits = 0;
+        _onFaceLeave();
+      } else {
+        _touched(); // kimdir qarab turibdi: zerikmaydi, uxlamaydi
+      }
+    }
+  }
+
+  // "kamerani o'chir" / "kamerani yoq" kabi buyruqlar.
+  bool _eyeCommand(String words) {
+    final t = words.toLowerCase().replaceAll(RegExp("[ʻʼ’‘`´]"), "'");
+    if (!RegExp(r"kamera|ko'zing").hasMatch(t)) return false;
+    if (RegExp(r"o'chir|yum|yop").hasMatch(t)) {
+      if (_eyeOn) {
+        _eyeOff();
+      } else {
+        _speak("Ko'zim yopiq-ku 🙈", seconds: 2);
+      }
+      return true;
+    }
+    if (RegExp(r"\b(yoq|och)(ing|gin|ib qo'y)?\b").hasMatch(t)) {
+      if (!_eyeOn) {
+        _see();
+      } else {
+        _speak("Ko'zim ochiq, ko'rib turibman 👀", seconds: 2);
+      }
+      return true;
+    }
+    return false;
   }
 
   // ---- o'yinlar ----
@@ -1432,6 +1663,23 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                     ),
                   ),
                 ),
+                if (_eyeOn && !_inGame)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 10,
+                    child: Center(
+                      child: Text(
+                        _facePresent ? "● ko'ryapman" : "● kamera yoniq",
+                        style: TextStyle(
+                          color: _facePresent
+                              ? Colors.greenAccent.withValues(alpha: 0.7)
+                              : Colors.white30,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
                 if (_inGame)
                   Positioned(
                     left: 20,
@@ -1507,8 +1755,9 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                       ),
                       IconButton(
                         iconSize: 34,
-                        color: Colors.white38,
-                        icon: const Icon(Icons.photo_camera),
+                        color: _eyeOn ? Colors.greenAccent : Colors.white38,
+                        tooltip: _eyeOn ? "Kamerani o'chirish" : "Jonli ko'z",
+                        icon: Icon(_eyeOn ? Icons.videocam : Icons.photo_camera),
                         onPressed: _see,
                       ),
                       IconButton(

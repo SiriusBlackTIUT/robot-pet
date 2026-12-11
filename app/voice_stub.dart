@@ -51,14 +51,19 @@ void webGeminiSpeak(
   onError('not-supported');
 }
 
-void webCapture(
+void webMotionStart(void Function() onShake, void Function(String error) onError) {
+  onError('not-supported');
+}
+
+void webEyeStart(
   String facing,
-  void Function(String base64Jpeg) onImage,
+  void Function(double x, double y, double size, int faces) onFace,
+  void Function(String method) onReady,
   void Function(String error) onError,
 ) {
   onError('not-supported');
 }
 
-void webMotionStart(void Function() onShake, void Function(String error) onError) {
-  onError('not-supported');
-}
+void webEyeStop() {}
+
+String webEyeSnap({int maxSide = 384, double quality = 0.6}) => "";

@@ -12,6 +12,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
+import 'games.dart';
 import 'voice_stub.dart' if (dart.library.js_interop) 'voice_web.dart' as webvoice;
 
 const petName = "Robo";
@@ -79,6 +80,8 @@ class Memory {
   String? elevenVoice;
   String? azureKey;
   String? azureRegion;
+  int bestReactMs = 0; // chaqqonlik rekordi (ms, 0 = hali yo'q)
+  int bestLeftRight = 0; // chap-o'ng rekordi
 
   bool get hasBrain =>
       (geminiKey?.isNotEmpty ?? false) || (claudeKey?.isNotEmpty ?? false);
@@ -97,6 +100,8 @@ class Memory {
     final ms = _p.getInt('lastVisit');
     lastVisit = ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
     facts = _p.getStringList('facts') ?? [];
+    bestReactMs = _p.getInt('bestReactMs') ?? 0;
+    bestLeftRight = _p.getInt('bestLeftRight') ?? 0;
     try {
       final h = jsonDecode(_p.getString('history') ?? '[]') as List;
       history = [
@@ -138,6 +143,8 @@ class Memory {
       await _p.setInt('lastVisit', lastVisit!.millisecondsSinceEpoch);
     }
     await _p.setStringList('facts', facts);
+    await _p.setInt('bestReactMs', bestReactMs);
+    await _p.setInt('bestLeftRight', bestLeftRight);
     await _p.setString('history', jsonEncode(history));
   }
 }
@@ -697,7 +704,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _ticker.dispose();
     _stt.cancel();
     _tts.stop();
-    for (final t in [_blinkTimer, _lookTimer, _idleTimer, _sayTimer, _moodTimer]) {
+    for (final t in [
+      _blinkTimer, _lookTimer, _idleTimer, _sayTimer, _moodTimer,
+      _gameTimer, _gameTimeout,
+    ]) {
       t?.cancel();
     }
     super.dispose();
@@ -730,7 +740,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   void _scheduleLook() {
     _lookTimer = Timer(Duration(milliseconds: 1200 + _rng.nextInt(2800)), () {
-      if (!_asleep && !_listening) {
+      if (!_asleep && !_listening && !_inGame) {
         _lookTarget = Offset(
           _rng.nextDouble() * 2 - 1,
           (_rng.nextDouble() * 2 - 1) * 0.6,
@@ -741,7 +751,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   }
 
   void _checkIdle() {
-    if (_listening) return;
+    if (_listening || _inGame) return;
     final idle = DateTime.now().difference(_lastTouch).inSeconds;
     if (idle > 60 && !_asleep) {
       _asleep = true;
@@ -815,6 +825,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _handled = true;
     _touched();
     if (mounted) setState(() => _listening = false);
+    if (_gameInput(words)) return;
     if (mem.hasBrain) _speak("🤔 ...", seconds: 30);
     final r = await brain.reply(words);
     if (!mounted) return;
@@ -976,9 +987,297 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
   }
 
+  // ---- o'yinlar ----
+  final games = GameMaster();
+  bool get _inGame => games.active != Game.none;
+  bool get _tapGame =>
+      games.active == Game.reaction || games.active == Game.leftRight;
+  Timer? _gameTimer, _gameTimeout;
+  final _sw = Stopwatch();
+  int _reactPhase = 0; // 0 tanaffus, 1 qizil (kuting), 2 yashil (bosing!)
+  final List<int> _reactTimes = [];
+  int _lrSide = 0; // -1 chap, 1 o'ng, 0 kutilmayapti
+  int _lrScore = 0;
+  int _lrWindowMs = 1500;
+
+  // Emoji ovozda o'qilmasin.
+  String _plain(String s) => s
+      .replaceAll(
+          RegExp(r"[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]",
+              unicode: true),
+          "")
+      .trim();
+
+  void _gameSay(Reply r, {bool aloud = true}) {
+    if (!mounted) return;
+    _setMood(r.mood, revertAfter: const Duration(seconds: 4));
+    _speak(r.text, seconds: (r.text.length / 10).clamp(3, 12).round());
+    if (aloud) _speakAloud(_plain(r.text));
+  }
+
+  // Gap o'yinga tegishli bo'lsa, shu yerda hal bo'ladi (AI'ga bormaydi).
+  bool _gameInput(String words) {
+    if (_inGame && GameMaster.wantsStop(words)) {
+      _stopGame();
+      return true;
+    }
+    final want = GameMaster.wanted(words);
+    if (want != null) {
+      _startGame(want);
+      return true;
+    }
+    if (games.active == Game.parrot) {
+      _parrot(words);
+      return true;
+    }
+    if (_tapGame) {
+      _gameSay(const Reply("Bu o'yinda ekranga teging!", Mood.neutral),
+          aloud: false);
+      return true;
+    }
+    final r = games.handle(words);
+    if (r != null) {
+      setState(() {});
+      _gameSay(r);
+      return true;
+    }
+    if (GameMaster.wantsPlay(words)) {
+      _openGameMenu();
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _openGameMenu() async {
+    _touched();
+    _asleep = false;
+    _setMood(Mood.happy);
+    _speak("Qaysi o'yinni o'ynaymiz? 🎮", seconds: 4);
+    _speakAloud("Qaysi o'yinni o'ynaymiz?");
+    final g = await showDialog<Game>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: Colors.grey[900],
+        title: const Text("O'yinlar", style: TextStyle(color: Colors.white)),
+        children: [
+          for (final (game, title) in gameMenu)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, game),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(title,
+                    style: const TextStyle(color: Colors.white, fontSize: 20)),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (g != null) _startGame(g);
+  }
+
+  void _cancelGameTimers() {
+    _gameTimer?.cancel();
+    _gameTimeout?.cancel();
+    _sw.stop();
+    _reactPhase = 0;
+    _lrSide = 0;
+  }
+
+  void _startGame(Game g) {
+    _cancelGameTimers();
+    _touched();
+    _asleep = false;
+    _lookTarget = Offset.zero;
+    switch (g) {
+      case Game.rps:
+      case Game.riddle:
+      case Game.guess:
+        _gameSay(games.start(g));
+        break;
+      case Game.reaction:
+        games.active = g;
+        _reactTimes.clear();
+        _gameSay(const Reply(
+            "Chaqqonlik! Ko'zlarim qizil bo'lsa kuting, yashil bo'lishi bilan ekranga teging. 3 marta.",
+            Mood.happy));
+        _gameTimer = Timer(const Duration(seconds: 6), _reactArm);
+        break;
+      case Game.leftRight:
+        games.active = g;
+        _lrScore = 0;
+        _lrWindowMs = 1500;
+        _gameSay(const Reply(
+            "Chap-o'ng! Men qaysi tomonga qarasam, ekranning o'sha tomoniga teging.",
+            Mood.happy));
+        _gameTimer = Timer(const Duration(seconds: 6), _lrNext);
+        break;
+      case Game.parrot:
+        games.active = g;
+        _gameSay(const Reply(
+            "To'tiqush bo'ldim! 🎤 bosib gapiring, men takrorlayman. Bas desangiz, to'xtayman.",
+            Mood.happy));
+        break;
+      case Game.none:
+        break;
+    }
+    setState(() {});
+  }
+
+  void _stopGame({String? text}) {
+    final sum = games.summary();
+    _cancelGameTimers();
+    games.active = Game.none;
+    _lookTarget = Offset.zero;
+    _gameSay(Reply(text ?? "O'yin tugadi. $sum".trim(), Mood.happy));
+    setState(() {});
+  }
+
+  // Chaqqonlik: qizil ko'z (kuting), keyin tasodifiy paytda yashil (bosing!).
+  void _reactArm() {
+    if (!mounted || games.active != Game.reaction) return;
+    _reactPhase = 1;
+    _lookTarget = Offset.zero;
+    _setMood(Mood.angry);
+    _speak("Tayyorlaning...", seconds: 10);
+    _gameTimer = Timer(Duration(milliseconds: 1500 + _rng.nextInt(3000)), () {
+      if (!mounted || games.active != Game.reaction) return;
+      _reactPhase = 2;
+      _setMood(Mood.happy);
+      _speak("HOZIR! 👆", seconds: 5);
+      _sw
+        ..reset()
+        ..start();
+      _gameTimeout = Timer(const Duration(seconds: 3), () {
+        if (!mounted || _reactPhase != 2) return;
+        _reactPhase = 0;
+        _sw.stop();
+        _setMood(Mood.sleepy);
+        _speak("Juda sekin! Yana bir marta.", seconds: 2);
+        _gameTimer = Timer(const Duration(seconds: 2), _reactArm);
+      });
+    });
+  }
+
+  void _reactTap() {
+    if (_reactPhase == 1) {
+      _gameTimer?.cancel();
+      _reactPhase = 0;
+      _setMood(Mood.surprised);
+      _speak("Shoshildingiz! 😅 Yashilni kuting.", seconds: 2);
+      _gameTimer = Timer(const Duration(seconds: 2), _reactArm);
+      return;
+    }
+    if (_reactPhase != 2) return;
+    _sw.stop();
+    _gameTimeout?.cancel();
+    _reactPhase = 0;
+    final ms = _sw.elapsedMilliseconds;
+    _reactTimes.add(ms);
+    if (_reactTimes.length < 3) {
+      _setMood(Mood.love);
+      _speak("$ms ms! ⚡", seconds: 2);
+      _gameTimer = Timer(const Duration(milliseconds: 1800), _reactArm);
+      setState(() {});
+      return;
+    }
+    final best = _reactTimes.reduce(min);
+    final avg = _reactTimes.reduce((a, b) => a + b) ~/ _reactTimes.length;
+    final record = mem.bestReactMs == 0 || best < mem.bestReactMs;
+    if (record) {
+      mem.bestReactMs = best;
+      mem.save();
+    }
+    _stopGame(
+        text: "O'rtacha $avg ms, eng tezi $best ms. "
+            "${record ? "Yangi rekord! 🏆" : "Rekord: ${mem.bestReactMs} ms."}");
+  }
+
+  // Chap-o'ng (Eilik'dagi "Left-Right" kabi): Robo bir tomonga qaraydi,
+  // siz o'sha tomonga tegishingiz kerak. Har safar tezlashadi.
+  void _lrNext() {
+    if (!mounted || games.active != Game.leftRight) return;
+    _lrSide = _rng.nextBool() ? 1 : -1;
+    _lookTarget = Offset(_lrSide.toDouble(), 0);
+    _setMood(Mood.surprised);
+    _speak(_lrSide < 0 ? "⬅️ CHAP" : "O'NG ➡️", seconds: 2);
+    _gameTimeout = Timer(Duration(milliseconds: _lrWindowMs), () {
+      if (_lrSide != 0) _lrOver("Ulgurmadingiz!");
+    });
+  }
+
+  void _lrTap(Offset p) {
+    if (_lrSide == 0) return;
+    _gameTimeout?.cancel();
+    final side = p.dx > _size.width / 2 ? 1 : -1;
+    if (side != _lrSide) {
+      _lrOver("Boshqa tomon edi!");
+      return;
+    }
+    _lrSide = 0;
+    _lrScore++;
+    _lrWindowMs = max(450, (_lrWindowMs * 0.9).round());
+    _lookTarget = Offset.zero;
+    _setMood(Mood.happy);
+    _speak("$_lrScore ✓", seconds: 1);
+    setState(() {});
+    _gameTimer = Timer(Duration(milliseconds: 500 + _rng.nextInt(700)), _lrNext);
+  }
+
+  void _lrOver(String why) {
+    _lrSide = 0;
+    final record = _lrScore > mem.bestLeftRight;
+    if (record) {
+      mem.bestLeftRight = _lrScore;
+      mem.save();
+    }
+    _stopGame(
+        text: "$why Natija: $_lrScore. "
+            "${record ? "Yangi rekord! 🏆" : "Rekord: ${mem.bestLeftRight}."}");
+  }
+
+  // Tez reaksiya uchun teginishni darhol (barmoq tekkan zahoti) olamiz.
+  void _onPointerDown(PointerDownEvent e) {
+    if (!_tapGame) return;
+    final p = e.localPosition;
+    // Pastdagi tugmalar va yuqoridagi ✖ ni o'yin teginishi deb sanamaymiz.
+    if (p.dy > _size.height - 80) return;
+    if (p.dy < 80 && p.dx > _size.width - 80) return;
+    _touched();
+    if (games.active == Game.reaction) {
+      _reactTap();
+    } else {
+      _lrTap(p);
+    }
+  }
+
+  // To'tiqush: eshitganini ingichka robot ovozida qaytaradi.
+  Future<void> _parrot(String words) async {
+    _setMood(Mood.happy, revertAfter: const Duration(seconds: 3));
+    _speak("🦜 $words", seconds: 4);
+    await _tts.setPitch(1.9);
+    await _tts.speak(words);
+    Timer(Duration(milliseconds: 600 + words.length * 90), () {
+      _tts.setPitch(1.1);
+    });
+  }
+
+  String get _hud {
+    switch (games.active) {
+      case Game.reaction:
+        return "⚡ ${_reactTimes.length}/3";
+      case Game.leftRight:
+        return "👀 $_lrScore";
+      case Game.parrot:
+        return "🦜";
+      default:
+        return games.hud;
+    }
+  }
+
   // ---- teginish ----
   void _onTap() {
     _touched();
+    if (_tapGame) return; // bu o'yinlarda teginish _onPointerDown da
     _startMotion();
     if (_asleep) {
       _asleep = false;
@@ -1004,6 +1303,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   void _onLongPress() {
     _touched();
+    if (_tapGame) return;
     _asleep = false;
     _setMood(Mood.love, revertAfter: const Duration(seconds: 4));
     _speak("Sizni yaxshi ko'raman ❤️");
@@ -1011,7 +1311,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   void _onPan(Offset p) {
     _touched();
-    if (_asleep || _listening) return;
+    if (_asleep || _listening || _tapGame) return;
     _lookTarget = Offset(
       (p.dx / _size.width * 2 - 1).clamp(-1.0, 1.0),
       (p.dy / _size.height * 2 - 1).clamp(-1.0, 1.0),
@@ -1024,75 +1324,128 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       backgroundColor: Colors.black,
       body: LayoutBuilder(builder: (context, c) {
         _size = Size(c.maxWidth, c.maxHeight);
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _onTap,
-          onLongPress: _onLongPress,
-          onPanStart: (d) => _onPan(d.localPosition),
-          onPanUpdate: (d) => _onPan(d.localPosition),
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: TweenAnimationBuilder<Color?>(
-                  tween: ColorTween(end: moodColor(_mood)),
-                  duration: const Duration(milliseconds: 400),
-                  builder: (_, color, __) => CustomPaint(
-                    painter: EyesPainter(
-                      mood: _mood,
-                      closed: _asleep ? 1 : _blink,
-                      look: _look,
-                      color: color ?? moodColor(_mood),
+        return Listener(
+          onPointerDown: _onPointerDown,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _onTap,
+            onLongPress: _onLongPress,
+            onPanStart: (d) => _onPan(d.localPosition),
+            onPanUpdate: (d) => _onPan(d.localPosition),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: TweenAnimationBuilder<Color?>(
+                    tween: ColorTween(end: moodColor(_mood)),
+                    duration: const Duration(milliseconds: 400),
+                    builder: (_, color, __) => CustomPaint(
+                      painter: EyesPainter(
+                        mood: _mood,
+                        closed: _asleep ? 1 : _blink,
+                        look: _look,
+                        color: color ?? moodColor(_mood),
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Positioned(
-                left: 24,
-                right: 240,
-                bottom: 20,
-                child: AnimatedOpacity(
-                  opacity: _say == null ? 0 : 1,
-                  duration: const Duration(milliseconds: 250),
-                  child: Text(
-                    _say ?? "",
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white70, fontSize: 22),
+                if (_inGame)
+                  Positioned(
+                    left: 20,
+                    top: 16,
+                    child: Text(
+                      _hud,
+                      style: const TextStyle(color: Colors.white54, fontSize: 22),
+                    ),
                   ),
-                ),
-              ),
-              Positioned(
-                right: 12,
-                bottom: 12,
-                child: Row(
-                  children: [
-                    IconButton(
+                if (_inGame)
+                  Positioned(
+                    right: 8,
+                    top: 8,
+                    child: IconButton(
                       iconSize: 32,
                       color: Colors.white38,
-                      icon: const Icon(Icons.settings),
-                      onPressed: _openSettings,
+                      icon: const Icon(Icons.close),
+                      onPressed: () => _stopGame(),
                     ),
-                    IconButton(
-                      iconSize: 34,
-                      color: Colors.white38,
-                      icon: const Icon(Icons.photo_camera),
-                      onPressed: _see,
+                  ),
+                if (games.active == Game.rps)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 8,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (var i = 0; i < 3; i++)
+                          TextButton(
+                            onPressed: () {
+                              _touched();
+                              final r = games.rpsPlay(i);
+                              setState(() {});
+                              _gameSay(r);
+                            },
+                            child: Text(
+                              GameMaster.rpsNames[i].split(" ").last,
+                              style: const TextStyle(fontSize: 40),
+                            ),
+                          ),
+                      ],
                     ),
-                    IconButton(
-                      iconSize: 36,
-                      color: Colors.white38,
-                      icon: const Icon(Icons.keyboard),
-                      onPressed: _typeMessage,
+                  ),
+                Positioned(
+                  left: 24,
+                  right: 300,
+                  bottom: 20,
+                  child: AnimatedOpacity(
+                    opacity: _say == null ? 0 : 1,
+                    duration: const Duration(milliseconds: 250),
+                    child: Text(
+                      _say ?? "",
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white70, fontSize: 22),
                     ),
-                    IconButton(
-                      iconSize: 40,
-                      color: _listening ? Colors.redAccent : Colors.white38,
-                      icon: Icon(_listening ? Icons.mic : Icons.mic_none),
-                      onPressed: _toggleListen,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ],
+                Positioned(
+                  right: 12,
+                  bottom: 12,
+                  child: Row(
+                    children: [
+                      IconButton(
+                        iconSize: 32,
+                        color: Colors.white38,
+                        icon: const Icon(Icons.settings),
+                        onPressed: _openSettings,
+                      ),
+                      IconButton(
+                        iconSize: 34,
+                        color: _inGame ? Colors.amberAccent : Colors.white38,
+                        icon: const Icon(Icons.sports_esports),
+                        onPressed: _openGameMenu,
+                      ),
+                      IconButton(
+                        iconSize: 34,
+                        color: Colors.white38,
+                        icon: const Icon(Icons.photo_camera),
+                        onPressed: _see,
+                      ),
+                      IconButton(
+                        iconSize: 36,
+                        color: Colors.white38,
+                        icon: const Icon(Icons.keyboard),
+                        onPressed: _typeMessage,
+                      ),
+                      IconButton(
+                        iconSize: 40,
+                        color: _listening ? Colors.redAccent : Colors.white38,
+                        icon: Icon(_listening ? Icons.mic : Icons.mic_none),
+                        onPressed: _toggleListen,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       }),

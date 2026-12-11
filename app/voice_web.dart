@@ -88,6 +88,26 @@ void webAishaSpeak(
   );
 }
 
+@JS('robotElevenSpeak')
+external void _eleven(JSString key, JSString voice, JSString text,
+    JSFunction onDone, JSFunction onError);
+
+void webElevenSpeak(
+  String key,
+  String voiceId,
+  String text,
+  void Function() onDone,
+  void Function(String error) onError,
+) {
+  _eleven(
+    key.toJS,
+    voiceId.toJS,
+    text.toJS,
+    (() => onDone()).toJS,
+    ((JSString e) => onError(e.toDart)).toJS,
+  );
+}
+
 @JS('robotGeminiSpeak')
 external void _gemini(
     JSString key, JSString text, JSFunction onDone, JSFunction onError);

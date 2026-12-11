@@ -146,6 +146,32 @@
     }).catch(function (e) { onError(String(e)); });
   };
 
+  // ElevenLabs: eng tabiiy o'zbekcha ovoz (Eleven v4). Kalit sozlamalarda.
+  window.robotElevenSpeak = function (key, voiceId, text, onDone, onError) {
+    var models = ['eleven_v4_turbo', 'eleven_v4', 'eleven_v3'];
+    var voice = voiceId || 'JBFqnCBsd6RMkjVDRZzb';
+    function attempt(i, lastErr) {
+      if (i >= models.length) { onError(lastErr); return; }
+      fetch('https://api.elevenlabs.io/v1/text-to-speech/' + encodeURIComponent(voice) +
+          '?output_format=mp3_44100_128', {
+        method: 'POST',
+        headers: { 'xi-api-key': key, 'Content-Type': 'application/json', 'Accept': 'audio/mpeg' },
+        body: JSON.stringify({ text: text, model_id: models[i], language_code: 'uz' })
+      }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.blob();
+      }).then(function (b) {
+        return playBlob(b, onDone);
+      }).catch(function (e) {
+        var msg = String(e);
+        // Kalit yoki limit muammosi bo'lsa, boshqa modelni sinashdan foyda yo'q.
+        if (/HTTP (401|402|429)/.test(msg)) { onError(msg); return; }
+        attempt(i + 1, msg);
+      });
+    }
+    attempt(0, 'model yo\'q');
+  };
+
   // Gemini TTS: o'zbek tilini biladi, Gemini kalitining o'zi yetadi.
   // Avval yangi modelni, bo'lmasa preview modelni sinab ko'radi.
   function findAudio(o) {

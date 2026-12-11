@@ -32,6 +32,16 @@ void webAishaSpeak(
   onError('not-supported');
 }
 
+void webElevenSpeak(
+  String key,
+  String voiceId,
+  String text,
+  void Function() onDone,
+  void Function(String error) onError,
+) {
+  onError('not-supported');
+}
+
 void webGeminiSpeak(
   String key,
   String text,

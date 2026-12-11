@@ -75,6 +75,8 @@ class Memory {
   String? geminiKey; // kalitlar faqat shu qurilmada saqlanadi, repoda yo'q
   String? claudeKey;
   String? aishaKey;
+  String? elevenKey;
+  String? elevenVoice;
   String? azureKey;
   String? azureRegion;
 
@@ -86,6 +88,8 @@ class Memory {
     geminiKey = _p.getString('geminiKey');
     claudeKey = _p.getString('claudeKey');
     aishaKey = _p.getString('aishaKey');
+    elevenKey = _p.getString('elevenKey');
+    elevenVoice = _p.getString('elevenVoice');
     azureKey = _p.getString('azureKey');
     azureRegion = _p.getString('azureRegion');
     name = _p.getString('name');
@@ -124,6 +128,8 @@ class Memory {
     await _p.setString('geminiKey', geminiKey ?? '');
     await _p.setString('claudeKey', claudeKey ?? '');
     await _p.setString('aishaKey', aishaKey ?? '');
+    await _p.setString('elevenKey', elevenKey ?? '');
+    await _p.setString('elevenVoice', elevenVoice ?? '');
     await _p.setString('azureKey', azureKey ?? '');
     await _p.setString('azureRegion', azureRegion ?? '');
     if (name != null) await _p.setString('name', name!);
@@ -486,6 +492,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   final _tts = FlutterTts();
   bool _sttReady = false;
   int _geminiVoiceFails = 0;
+  int _elevenFails = 0;
   bool _listening = false;
   String? _uzLocale;
   String _heard = "";
@@ -820,6 +827,15 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   Future<void> _speakAloud(String text) async {
     if (kIsWeb) {
+      final eleven = mem.elevenKey ?? "";
+      if (eleven.isNotEmpty && _elevenFails < 2) {
+        webvoice.webElevenSpeak(eleven, mem.elevenVoice ?? "", text,
+            () => _elevenFails = 0, (e) {
+          _elevenFails++;
+          _tts.speak(text);
+        });
+        return;
+      }
       final aisha = mem.aishaKey ?? "";
       final azure = mem.azureKey ?? "";
       if (aisha.isNotEmpty) {
@@ -854,6 +870,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     final c1 = TextEditingController(text: mem.claudeKey ?? "");
     final c2 = TextEditingController(text: mem.azureKey ?? "");
     final c3 = TextEditingController(text: mem.azureRegion ?? "");
+    final ce = TextEditingController(text: mem.elevenKey ?? "");
+    final cv = TextEditingController(text: mem.elevenVoice ?? "");
     Widget field(TextEditingController c, String hint, {bool secret = false}) =>
         TextField(
           controller: c,
@@ -874,6 +892,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
             mainAxisSize: MainAxisSize.min,
             children: [
               field(cg, "Gemini kaliti (aql, bepul)", secret: true),
+              field(ce, "ElevenLabs kaliti (eng tabiiy ovoz)", secret: true),
+              field(cv, "ElevenLabs ovoz ID (ixtiyoriy)"),
               field(ca, "Aisha kaliti (o'zbek ovozi, bepul)", secret: true),
               field(c1, "Claude kaliti (ixtiyoriy)", secret: true),
               field(c2, "Azure Speech kaliti (ixtiyoriy)", secret: true),
@@ -892,6 +912,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     if (ok == true) {
       mem.geminiKey = cg.text.trim();
       mem.aishaKey = ca.text.trim();
+      mem.elevenKey = ce.text.trim();
+      mem.elevenVoice = cv.text.trim();
+      _elevenFails = 0;
+      _geminiVoiceFails = 0;
       mem.claudeKey = c1.text.trim();
       mem.azureKey = c2.text.trim();
       mem.azureRegion = c3.text.trim();

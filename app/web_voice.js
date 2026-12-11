@@ -261,33 +261,190 @@
   };
 })();
 
-// Kamera: bitta kadr olib, base64 JPEG qaytaradi.
+// Jonli ko'z: kamera ochiq turadi, yuzni telefonning o'zida ~10 marta/soniya
+// topadi (internetsiz), Gemini'ga esa faqat kerak paytda kichik kadr ketadi.
+// Yuz topish: brauzerning FaceDetector'i, bo'lmasa MediaPipe (bir marta
+// yuklanadi), u ham bo'lmasa harakatni kuzatish.
 (function () {
-  window.robotCapture = function (facing, onImage, onError) {
+  var MP_VER = '0.10.14';
+  var MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + MP_VER;
+  var MP_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_detector/' +
+      'blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+
+  var stream = null, video = null, timer = null, run = 0;
+  var mirror = true;
+  var detector = null, kind = 'motion';
+  var mpPromise = null;
+  var small = null, prev = null;
+  var snapCanvas = null;
+
+  function loadMediaPipe() {
+    if (!mpPromise) {
+      mpPromise = import(MP_URL + '/vision_bundle.mjs').then(function (mp) {
+        return mp.FilesetResolver.forVisionTasks(MP_URL + '/wasm').then(function (files) {
+          var opts = function (delegate) {
+            return {
+              baseOptions: { modelAssetPath: MP_MODEL, delegate: delegate },
+              runningMode: 'VIDEO',
+              minDetectionConfidence: 0.5
+            };
+          };
+          return mp.FaceDetector.createFromOptions(files, opts('GPU')).catch(function () {
+            return mp.FaceDetector.createFromOptions(files, opts('CPU'));
+          });
+        });
+      });
+      mpPromise.catch(function () { mpPromise = null; });
+    }
+    return mpPromise;
+  }
+
+  // Harakat: 48x36 kadrlar farqidan harakat markazini topadi.
+  function motion() {
+    if (!small) {
+      small = document.createElement('canvas');
+      small.width = 48; small.height = 36;
+    }
+    var g = small.getContext('2d', { willReadFrequently: true });
+    g.drawImage(video, 0, 0, 48, 36);
+    var d = g.getImageData(0, 0, 48, 36).data;
+    var cur = new Uint8Array(48 * 36);
+    for (var i = 0; i < cur.length; i++) {
+      cur[i] = (d[i * 4] + d[i * 4 + 1] * 2 + d[i * 4 + 2]) >> 2;
+    }
+    var res = null;
+    if (prev) {
+      var sx = 0, sy = 0, n = 0;
+      for (var y = 0; y < 36; y++) {
+        for (var x = 0; x < 48; x++) {
+          if (Math.abs(cur[y * 48 + x] - prev[y * 48 + x]) > 28) { sx += x; sy += y; n++; }
+        }
+      }
+      if (n > 25) res = { x: sx / n / 48, y: sy / n / 36, s: Math.min(1, n / 600) };
+    }
+    prev = cur;
+    return res;
+  }
+
+  function detect() {
+    var w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) return Promise.resolve(null);
+    if (kind === 'native') {
+      return detector.detect(video).then(function (fs) {
+        return fs.map(function (f) {
+          var b = f.boundingBox;
+          return { x: (b.x + b.width / 2) / w, y: (b.y + b.height / 2) / h, s: b.width / w };
+        });
+      });
+    }
+    if (kind === 'mediapipe') {
+      var r = detector.detectForVideo(video, performance.now());
+      return Promise.resolve((r.detections || []).map(function (f) {
+        var b = f.boundingBox;
+        return { x: (b.originX + b.width / 2) / w, y: (b.originY + b.height / 2) / h, s: b.width / w };
+      }));
+    }
+    return Promise.resolve(null);
+  }
+
+  window.robotEyeStart = function (facing, onFace, onReady, onError) {
+    window.robotEyeStop();
+    var my = ++run;
+    mirror = (facing || 'user') === 'user';
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       onError('kamera qo\'llab-quvvatlanmaydi'); return;
     }
     navigator.mediaDevices.getUserMedia({
-      video: { facingMode: facing || 'environment', width: { ideal: 960 } },
+      video: { facingMode: facing || 'user', width: { ideal: 640 }, height: { ideal: 480 } },
       audio: false
-    }).then(function (stream) {
-      var v = document.createElement('video');
-      v.setAttribute('playsinline', '');
-      v.muted = true;
-      v.srcObject = stream;
-      return v.play().then(function () {
-        return new Promise(function (r) { setTimeout(r, 700); });
-      }).then(function () {
-        var w = v.videoWidth, h = v.videoHeight;
-        var k = Math.min(1, 640 / Math.max(w, h));
-        var c = document.createElement('canvas');
-        c.width = Math.round(w * k); c.height = Math.round(h * k);
-        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-        stream.getTracks().forEach(function (t) { t.stop(); });
-        onImage(c.toDataURL('image/jpeg', 0.7).split(',')[1]);
+    }).then(function (s) {
+      if (my !== run) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+      stream = s;
+      stream.getVideoTracks().forEach(function (t) {
+        t.onended = function () { if (my === run) { window.robotEyeStop(); onError('kamera o\'chdi'); } };
       });
-    }).catch(function (e) { onError(String(e && e.name ? e.name : e)); });
+      video = document.createElement('video');
+      video.setAttribute('playsinline', '');
+      video.muted = true;
+      video.srcObject = s;
+      return video.play().then(function () {
+        if (my !== run) return;
+        kind = 'motion';
+        if ('FaceDetector' in window) {
+          try {
+            detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 3 });
+            kind = 'native';
+          } catch (e) { detector = null; }
+        }
+        // Yuklanguncha harakatni kuzatadi, MediaPipe tayyor bo'lgach yuzga o'tadi.
+        function useMediaPipe() {
+          loadMediaPipe().then(function (d) {
+            if (my !== run) return;
+            detector = d; kind = 'mediapipe';
+            onReady(kind);
+          }).catch(function () { /* harakat bilan qoladi */ });
+        }
+        onReady(kind);
+        if (kind === 'motion') useMediaPipe();
+        var busy = false;
+        function step() {
+          if (my !== run) return;
+          if (!busy && video && video.readyState >= 2) {
+            busy = true;
+            var p;
+            try { p = detect(); } catch (e) { p = Promise.reject(e); }
+            p.then(function (fs) {
+              if (my !== run) return;
+              if (fs === null) {
+                var m = motion();
+                if (m) onFace((mirror ? 1 - m.x : m.x) * 2 - 1, m.y * 2 - 1, m.s, -1);
+                else onFace(0, 0, 0, 0);
+                return;
+              }
+              if (!fs.length) { onFace(0, 0, 0, 0); return; }
+              fs.sort(function (a, b) { return b.s - a.s; });
+              var f = fs[0];
+              onFace((mirror ? 1 - f.x : f.x) * 2 - 1, f.y * 2 - 1, f.s, fs.length);
+            }).catch(function () {
+              // Detektor ishlamasa, harakat kuzatishga o'tadi.
+              if (kind === 'native') {
+                kind = 'motion'; detector = null; onReady(kind);
+                useMediaPipe();
+              }
+            }).then(function () { busy = false; });
+          }
+          timer = setTimeout(step, 100);
+        }
+        step();
+      });
+    }).catch(function (e) {
+      if (my === run) onError(String(e && e.name ? e.name : e));
+    });
   };
+
+  window.robotEyeStop = function () {
+    run++;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    if (video) { try { video.srcObject = null; } catch (e) {} video = null; }
+    prev = null;
+  };
+
+  window.robotEyeOn = function () { return !!(stream && video && video.readyState >= 2); };
+
+  // Ochiq kameradan darhol kichik JPEG kadr (kutish yo'q). Bo'lmasa ''.
+  window.robotEyeSnap = function (maxSide, quality) {
+    if (!video || video.readyState < 2 || !video.videoWidth) return '';
+    var w = video.videoWidth, h = video.videoHeight;
+    var k = Math.min(1, (maxSide || 384) / Math.max(w, h));
+    if (!snapCanvas) snapCanvas = document.createElement('canvas');
+    snapCanvas.width = Math.round(w * k); snapCanvas.height = Math.round(h * k);
+    snapCanvas.getContext('2d').drawImage(video, 0, 0, snapCanvas.width, snapCanvas.height);
+    return snapCanvas.toDataURL('image/jpeg', quality || 0.6).split(',')[1];
+  };
+
+  // Sahifa yopilsa yoki yashirilsa kamera chirog'i yonib qolmasin.
+  window.addEventListener('pagehide', function () { window.robotEyeStop(); });
 })();
 
 // Datchik: silkitishni sezadi (iPhone'da ruxsat so'raydi).

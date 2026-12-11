@@ -126,27 +126,55 @@ void webGeminiSpeak(
   );
 }
 
-@JS('robotCapture')
-external void _capture(JSString facing, JSFunction onImage, JSFunction onError);
-
 @JS('robotMotionStart')
 external void _motionStart(JSFunction onShake, JSFunction onError);
-
-void webCapture(
-  String facing,
-  void Function(String base64Jpeg) onImage,
-  void Function(String error) onError,
-) {
-  _capture(
-    facing.toJS,
-    ((JSString b) => onImage(b.toDart)).toJS,
-    ((JSString e) => onError(e.toDart)).toJS,
-  );
-}
 
 void webMotionStart(void Function() onShake, void Function(String error) onError) {
   _motionStart(
     (() => onShake()).toJS,
     ((JSString e) => onError(e.toDart)).toJS,
   );
+}
+
+// ---- jonli ko'z (kamera ochiq turadi) ----
+@JS('robotEyeStart')
+external void _eyeStart(
+    JSString facing, JSFunction onFace, JSFunction onReady, JSFunction onError);
+
+@JS('robotEyeStop')
+external void _eyeStop();
+
+@JS('robotEyeSnap')
+external JSString _eyeSnap(JSNumber maxSide, JSNumber quality);
+
+/// onFace: x, y (-1..1, ekranga nisbatan), yuz kengligi (0..1),
+/// yuzlar soni (0 yo'q, -1 faqat harakat).
+void webEyeStart(
+  String facing,
+  void Function(double x, double y, double size, int faces) onFace,
+  void Function(String method) onReady,
+  void Function(String error) onError,
+) {
+  _eyeStart(
+    facing.toJS,
+    ((JSNumber x, JSNumber y, JSNumber s, JSNumber n) => onFace(
+        x.toDartDouble, y.toDartDouble, s.toDartDouble, n.toDartInt)).toJS,
+    ((JSString m) => onReady(m.toDart)).toJS,
+    ((JSString e) => onError(e.toDart)).toJS,
+  );
+}
+
+void webEyeStop() {
+  try {
+    _eyeStop();
+  } catch (_) {}
+}
+
+/// Ochiq kameradan darhol kichik JPEG (base64). Kamera yo'q bo'lsa "".
+String webEyeSnap({int maxSide = 384, double quality = 0.6}) {
+  try {
+    return _eyeSnap(maxSide.toJS, quality.toJS).toDart;
+  } catch (_) {
+    return "";
+  }
 }

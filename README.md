@@ -33,3 +33,23 @@ O'yinlarda qo'llar ham o'ynaydi:
 - **To'tiqush:** gapingizni ingichka robot ovozida qaytaradi.
 
 "Bas" yoki ✖ o'yinni tugatadi.
+
+## Jonli ko'z (kamera)
+
+📷 bosilganda old kamera ochiq qoladi (tugma yashil bo'ladi, yuqorida "● kamera yoniq").
+Yana bosilsa yoki "kamerani o'chir" desangiz, kamera o'chadi.
+
+- **Telefonning o'zida, internetsiz, ~10 marta/soniya:** yuzni topadi va ko'zlar
+  sizga ergashadi. Kelsangiz salomlashadi, uxlab yotgan bo'lsa uyg'onadi, ketsangiz
+  "Qayerga ketdingiz?" deydi, juda yaqin kelsangiz hayron bo'ladi. Siz qarab
+  turganingizda zerikmaydi va uxlamaydi.
+  Yuz topish: brauzerning `FaceDetector`i, bo'lmasa MediaPipe BlazeFace
+  (birinchi marta CDN'dan yuklanadi), u ham bo'lmasa harakatni kuzatish.
+- **Gemini (⚙️ da kalit bo'lsa):** kamera ochilganda bir marta qaraydi. Keyin
+  🎤 yoki ⌨️ bilan gapirsangiz, hozirgi kadr gap bilan birga ketadi: "bu nima?"
+  deyish kifoya, alohida rasmga olish kerak emas.
+- **Tezlik:** kamera qayta ochilmaydi (avval har safar ~1 soniya ketardi), kadr
+  384px va past aniqlikda (`MEDIA_RESOLUTION_LOW`) yuboriladi, model kam o'ylaydi
+  (`thinkingLevel: minimal`). Model bu sozlamalarni qabul qilmasa, ularsiz so'raydi.
+
+Hozircha faqat web versiyada ishlaydi.

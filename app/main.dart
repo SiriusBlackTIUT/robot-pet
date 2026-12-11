@@ -68,6 +68,10 @@ class Memory {
   int visits = 0;
   DateTime? lastVisit;
   List<String> facts = [];
+  // Oxirgi suhbat: ilova yopilsa ham saqlanadi, Robo gapni davom ettira oladi.
+  List<Map<String, String>> history = [];
+  static const maxFacts = 50;
+  static const maxHistory = 10;
   String? geminiKey; // kalitlar faqat shu qurilmada saqlanadi, repoda yo'q
   String? claudeKey;
   String? aishaKey;
@@ -89,6 +93,31 @@ class Memory {
     final ms = _p.getInt('lastVisit');
     lastVisit = ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
     facts = _p.getStringList('facts') ?? [];
+    try {
+      final h = jsonDecode(_p.getString('history') ?? '[]') as List;
+      history = [
+        for (final m in h)
+          {
+            "role": (m["role"] ?? "user").toString(),
+            "content": (m["content"] ?? "").toString(),
+          }
+      ];
+    } catch (_) {
+      history = [];
+    }
+  }
+
+  // Yangi fakt qo'shadi (takrorini qo'shmaydi). Qo'shilgan bo'lsa true.
+  bool addFact(String f) {
+    final t = f.trim();
+    if (t.isEmpty || t.length > 200) return false;
+    final low = t.toLowerCase();
+    if (facts.any((x) => x.toLowerCase() == low)) return false;
+    facts.add(t);
+    while (facts.length > maxFacts) {
+      facts.removeAt(0);
+    }
+    return true;
   }
 
   Future<void> save() async {
@@ -103,6 +132,7 @@ class Memory {
       await _p.setInt('lastVisit', lastVisit!.millisecondsSinceEpoch);
     }
     await _p.setStringList('facts', facts);
+    await _p.setString('history', jsonEncode(history));
   }
 }
 
@@ -112,7 +142,8 @@ class Memory {
 class Reply {
   final String text;
   final Mood mood;
-  const Reply(this.text, this.mood);
+  final bool learned; // Robo bu suhbatdan yangi narsa eslab qoldimi
+  const Reply(this.text, this.mood, {this.learned = false});
 }
 
 class Brain {
@@ -144,7 +175,43 @@ class Brain {
 
   bool _has(String t, List<String> keys) => keys.any(t.contains);
 
-  final List<Map<String, String>> _history = [];
+  // Suhbat tarixi xotirada saqlanadi (ilova qayta ochilganda ham davom etadi).
+  List<Map<String, String>> get _history => mem.history;
+
+  // Tarixni qisqartiradi. Birinchi xabar doim foydalanuvchiniki bo'lishi kerak
+  // (Claude API shuni talab qiladi).
+  void _trimHistory() {
+    while (_history.length > Memory.maxHistory ||
+        (_history.isNotEmpty && _history.first["role"] != "user")) {
+      _history.removeAt(0);
+    }
+  }
+
+  // AI javobini o'qiydi: matn, kayfiyat va o'zi eslab qolgan yangi faktlar.
+  Future<Reply> _parse(String raw) async {
+    var text = raw;
+    var mood = Mood.neutral;
+    var learned = false;
+    final jm = RegExp(r"\{.*\}", dotAll: true).firstMatch(raw);
+    if (jm != null) {
+      try {
+        final j = jsonDecode(jm.group(0)!);
+        text = (j["text"] ?? raw).toString();
+        mood = Mood.values.firstWhere(
+          (m) => m.name == j["mood"],
+          orElse: () => Mood.neutral,
+        );
+        final rem = j["remember"];
+        if (rem is List) {
+          for (final f in rem.take(3)) {
+            if (f is String && mem.addFact(f)) learned = true;
+          }
+        }
+      } catch (_) {}
+    }
+    await mem.save();
+    return Reply(text, mood, learned: learned);
+  }
 
   Future<Reply> reply(String raw) async {
     final t = _norm(raw);
@@ -171,14 +238,21 @@ class Brain {
   String _system() {
     final facts = mem.facts.isEmpty
         ? ""
-        : "Foydalanuvchi eslab qolishni so'ragan narsalar: ${mem.facts.join('; ')}.";
+        : "Foydalanuvchi haqida bilganlaring: ${mem.facts.join('; ')}. "
+            "Bularni kerak bo'lganda tabiiy ishlat, har gapda takrorlama.";
     final who = mem.name == null ? "" : "Foydalanuvchining ismi: ${mem.name}.";
     final system =
         "Sen $petName: telefon ekranida yashaydigan kichkina, quvnoq, qiziquvchan robot-uy hayvonisan. "
         "Faqat o'zbek tilida, lotin yozuvida gapir. Javobing juda qisqa bo'lsin: 1-2 gap, og'zaki nutqqa mos, "
         "emoji va markdown ishlatma. Do'stona bo'l, kerak bo'lsa hazil qil. $who $facts "
         "Hozirgi vaqt: ${DateTime.now()}. "
-        "Javobni FAQAT JSON ko'rinishida ber: {\"mood\":\"happy|sad|angry|sleepy|surprised|love|neutral\",\"text\":\"...\"}";
+        "Javobni FAQAT JSON ko'rinishida ber: "
+        "{\"mood\":\"happy|sad|angry|sleepy|surprised|love|neutral\",\"text\":\"...\",\"remember\":[]}. "
+        "\"remember\" ga foydalanuvchi aytgan, keyin ham kerak bo'ladigan YANGI narsalarni yoz: "
+        "yoqtirgan-yoqtirmagan narsalari, yaqin odamlari va uy hayvonlari, ishi yoki o'qishi, rejalari, muhim sanalari. "
+        "Har biri qisqa gap bo'lsin (masalan: \"Futbolni yaxshi ko'radi\"). "
+        "Yuqorida bor narsani qayta yozma. Arzimas gaplarni, parol, karta raqami va kasallik haqidagi gaplarni yozma. "
+        "Yangi narsa bo'lmasa, bo'sh ro'yxat qoldir.";
     return system;
   }
 
@@ -186,9 +260,7 @@ class Brain {
     final system = _system();
 
     _history.add({"role": "user", "content": userText});
-    while (_history.length > 8) {
-      _history.removeAt(0);
-    }
+    _trimHistory();
     String raw;
     try {
       raw = (mem.geminiKey?.isNotEmpty ?? false)
@@ -200,21 +272,7 @@ class Brain {
     }
     raw = raw.trim();
     _history.add({"role": "assistant", "content": raw});
-
-    var text = raw;
-    var mood = Mood.neutral;
-    final jm = RegExp(r"\{.*\}", dotAll: true).firstMatch(raw);
-    if (jm != null) {
-      try {
-        final j = jsonDecode(jm.group(0)!);
-        text = (j["text"] ?? raw).toString();
-        mood = Mood.values.firstWhere(
-          (m) => m.name == j["mood"],
-          orElse: () => Mood.neutral,
-        );
-      } catch (_) {}
-    }
-    return Reply(text, mood);
+    return _parse(raw);
   }
 
   // Kamera: rasmni Gemini'ga yuborib, Robo nimani ko'rganini aytadi.
@@ -244,21 +302,8 @@ class Brain {
         .trim();
     _history.add({"role": "user", "content": "[kamera rasmini ko'rsatdim]"});
     _history.add({"role": "assistant", "content": raw});
-    while (_history.length > 8) {
-      _history.removeAt(0);
-    }
-    var text = raw;
-    var mood = Mood.neutral;
-    final jm = RegExp(r"\{.*\}", dotAll: true).firstMatch(raw);
-    if (jm != null) {
-      try {
-        final j = jsonDecode(jm.group(0)!);
-        text = (j["text"] ?? raw).toString();
-        mood = Mood.values.firstWhere((m) => m.name == j["mood"],
-            orElse: () => Mood.neutral);
-      } catch (_) {}
-    }
-    return Reply(text, mood);
+    _trimHistory();
+    return _parse(raw);
   }
 
   // Bepul: Google AI Studio kaliti (karta shart emas).
@@ -325,7 +370,7 @@ class Brain {
       },
       body: jsonEncode({
         "model": "claude-haiku-5-5",
-        "max_tokens": 250,
+        "max_tokens": 400,
         "system": system,
         "messages": _history,
       }),
@@ -357,8 +402,7 @@ class Brain {
     // --- eslab qolish / eslash / unutish
     final rem = RegExp(r"eslab\s+qol[,:]?\s+(.+)", unicode: true).firstMatch(t);
     if (rem != null) {
-      mem.facts.add(rem.group(1)!);
-      if (mem.facts.length > 30) mem.facts.removeAt(0);
+      mem.addFact(rem.group(1)!);
       await mem.save();
       return const Reply("Yaxshi, eslab qoldim!", Mood.happy);
     }
@@ -371,6 +415,7 @@ class Brain {
     }
     if (_has(t, ["hammasini unut", "barchasini unut"])) {
       mem.facts.clear();
+      mem.history.clear();
       await mem.save();
       return const Reply("Hammasini unutdim... deyarli 😅", Mood.neutral);
     }
@@ -766,7 +811,9 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     final r = await brain.reply(words);
     if (!mounted) return;
     _setMood(r.mood, revertAfter: const Duration(seconds: 5));
-    _speak(r.text, seconds: (r.text.length / 10).clamp(3, 12).round());
+    // Yangi narsa eslab qolgan bo'lsa, ekranda kichik belgi (ovozda aytilmaydi).
+    _speak(r.learned ? "${r.text}\n💾 eslab qoldim" : r.text,
+        seconds: (r.text.length / 10).clamp(3, 12).round());
     await _speakAloud(r.text);
   }
 

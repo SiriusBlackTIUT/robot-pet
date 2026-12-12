@@ -360,12 +360,37 @@ class Brain {
         "maxOutputTokens": 800,
         "responseMimeType": "application/json",
       },
-    }, fast: image != null);
+    }, fast: true);
+  }
+
+  // Gemini quloq: yozilgan ovozni (16 kHz WAV) o'zbekcha matnga aylantiradi.
+  Future<String> hear(String wavBase64) async {
+    final raw = await _geminiGenerate({
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "inline_data": {"mime_type": "audio/wav", "data": wavBase64}
+            },
+            {
+              "text": "Audioda odam asosan o'zbek tilida gapiryapti (ba'zan rus yoki "
+                  "ingliz so'zlari bo'lishi mumkin). Aytilgan gapni lotin yozuvidagi "
+                  "o'zbekchada so'zma-so'z yoz. Faqat gapning o'zini qaytar, izoh, "
+                  "tarjima yoki qo'shtirnoq qo'shma. Gap eshitilmasa, hech narsa yozma."
+            }
+          ]
+        }
+      ],
+      "generationConfig": {"maxOutputTokens": 300},
+    }, fast: true);
+    return raw.trim().replaceAll(RegExp(r'^["«]|["»]$'), '').trim();
   }
 
   // Tez rejim: rasm past aniqlikda (kam token) va model uzoq o'ylamaydi.
   // Model bu sozlamalarni qabul qilmasa (HTTP 400), ularsiz qayta so'raladi.
   static bool _fastRejected = false;
+  static int _okModel = 0;
   Map<String, dynamic> _withFast(Map<String, dynamic> body) {
     final gc = Map<String, dynamic>.from(body["generationConfig"] ?? {});
     gc["mediaResolution"] = "MEDIA_RESOLUTION_LOW";
@@ -376,7 +401,12 @@ class Brain {
   // Bir model band (503) yoki limitda (429) bo'lsa, keyingisiga o'tadi.
   Future<String> _geminiGenerate(Map<String, dynamic> body,
       {bool fast = false}) async {
-    const models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+    const all = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+    // Oxirgi ishlagan modeldan boshlaydi: yo'q yoki band model har safar
+    // qayta so'ralib, javobni kechiktirmaydi.
+    final models = [
+      for (var k = 0; k < all.length; k++) all[(_okModel + k) % all.length]
+    ];
     String lastErr = "noma'lum xato";
     for (var round = 0; round < 2; round++) {
       for (final model in models) {
@@ -403,6 +433,7 @@ class Brain {
           );
         }
         if (resp.statusCode == 200) {
+          _okModel = all.indexOf(model);
           final d = jsonDecode(utf8.decode(resp.bodyBytes));
           final parts = d["candidates"][0]["content"]["parts"] as List;
           return parts.map((p) => p["text"] ?? "").join();
@@ -662,6 +693,66 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _speak("Mikrofon xatosi: $msg\n⌨️ bilan yozib ko'ring.", seconds: 7);
   }
 
+  int _earBars = -1;
+
+  void _toggleEar() {
+    if (_listening) {
+      webvoice.webEarStop(); // yozilganini darhol yuboradi
+      return;
+    }
+    _tts.stop();
+    webvoice.webStopSpeak();
+    _sayTimer?.cancel();
+    _heard = "";
+    _handled = false;
+    _earBars = -1;
+    _lookTarget = Offset.zero;
+    _setMood(Mood.surprised, hand: Hand.listen, handSeconds: 0);
+    setState(() {
+      _listening = true;
+      _say = "🎤 Gapiring...";
+    });
+    webvoice.webEarStart(
+      (level) {
+        final b = (level * 5).round().clamp(0, 5);
+        if (b == _earBars || !mounted || !_listening) return;
+        _earBars = b;
+        setState(() => _say = "🎤 ${'▮' * b}${'▯' * (5 - b)}");
+      },
+      (wav) => _onEarDone(wav),
+      (e) => _showMicError(e),
+    );
+  }
+
+  Future<void> _onEarDone(String wav) async {
+    if (!mounted) return;
+    setState(() => _listening = false);
+    if (wav.isEmpty) {
+      _handled = true;
+      _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
+      _speak("Hech narsa eshitmadim. 🎤 bosib, balandroq gapiring.", seconds: 5);
+      return;
+    }
+    hands.play(Hand.listen, seconds: 0);
+    _speak("👂 ...", seconds: 20);
+    String text;
+    try {
+      text = await brain.hear(wav);
+    } catch (e) {
+      _showMicError("Gemini eshitmadi ($e)");
+      return;
+    }
+    if (!mounted) return;
+    if (text.isEmpty) {
+      _handled = true;
+      _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
+      _speak("Tushunmadim, yana aytasizmi?", seconds: 4);
+      return;
+    }
+    setState(() => _say = "🎤 $text");
+    await _handleHeard(text);
+  }
+
   // Web: brauzerning o'z ovoz tanishi (Chrome). Plagin web'da "aborted" berdi.
   void _toggleWebListen({String lang = "uz-UZ"}) {
     if (!webvoice.webVoiceSupported) {
@@ -851,7 +942,13 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _touched();
     _asleep = false;
     if (kIsWeb) {
-      _toggleWebListen();
+      // Gemini kaliti bo'lsa, Gemini quloq: o'zbekchani brauzerdan yaxshi
+      // tushunadi va iPhone'da ham ishlaydi. Kalit bo'lmasa, brauzer tanishi.
+      if (_hasGemini && webvoice.webEarSupported) {
+        _toggleEar();
+      } else {
+        _toggleWebListen();
+      }
       return;
     }
     if (!_sttReady) {

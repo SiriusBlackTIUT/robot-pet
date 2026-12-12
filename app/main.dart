@@ -1638,6 +1638,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       backgroundColor: Colors.black,
       body: LayoutBuilder(builder: (context, c) {
         _size = Size(c.maxWidth, c.maxHeight);
+        final narrow = c.maxWidth < 600;
         return Listener(
           onPointerDown: _onPointerDown,
           child: GestureDetector(
@@ -1722,17 +1723,20 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                       ],
                     ),
                   ),
+                // Telefon tik turganda (tor ekran) gap tugmalar ustida, to'liq
+                // kenglikda turadi; aks holda 66 px ustunga siqilib qolardi.
                 Positioned(
-                  left: 24,
-                  right: 300,
-                  bottom: 20,
+                  left: narrow ? 16 : 24,
+                  right: narrow ? 16 : 300,
+                  bottom: narrow ? 76 : 20,
                   child: AnimatedOpacity(
                     opacity: _say == null ? 0 : 1,
                     duration: const Duration(milliseconds: 250),
                     child: Text(
                       _say ?? "",
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white70, fontSize: 22),
+                      style: TextStyle(
+                          color: Colors.white70, fontSize: narrow ? 19 : 22),
                     ),
                   ),
                 ),

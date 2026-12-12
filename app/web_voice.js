@@ -84,32 +84,80 @@
     return osc;
   }
 
-  window.robotStopSpeak = function () {
-    try { if (audio) { audio.pause(); audio = null; } } catch (e) {}
-  };
+  // Telefonda (ayniqsa iPhone'da) ovoz faqat barmoq tekkan paytda "ochiladi".
+  // Robot javobi internetdan keyin keladi, u payt teginish tugagan bo'ladi.
+  // Shuning uchun birinchi teginishda ikkita doimiy audio element va
+  // AudioContext'ni ochib qo'yamiz, keyin hamma ovoz shular orqali chiqadi.
+  var silentUrl = null;
+  var fxEl = null;     // robot effekti bilan (AudioContext orqali)
+  var plainEl = null;  // effektsiz: AudioContext uxlab qolsa ham eshitiladi
+  var fxReady = false;
+  var ttsUnlocked = false;
 
+  function prime(el) {
+    try {
+      // 0,1 soniyalik jimlik (wavFromPcm pastda e'lon qilingan).
+      if (!silentUrl) silentUrl = URL.createObjectURL(wavFromPcm(new Uint8Array(1600), 8000));
+      el.src = silentUrl;
+      var p = el.play();
+      if (p && p.then) p.then(function () { el.pause(); }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function unlock() {
+    try {
+      if (!plainEl) { plainEl = new Audio(); plainEl.setAttribute('playsinline', ''); prime(plainEl); }
+      if (!fxEl) { fxEl = new Audio(); fxEl.setAttribute('playsinline', ''); prime(fxEl); }
+      if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state !== 'running') ctx.resume();
+      if (!fxReady) { robotize(ctx, fxEl); fxReady = true; }
+      // Jim tovush: iPhone'da AudioContext'ni haqiqatan uyg'otadi.
+      var b = ctx.createBuffer(1, 1, 22050);
+      var s = ctx.createBufferSource();
+      s.buffer = b; s.connect(ctx.destination); s.start(0);
+    } catch (e) {}
+    // Brauzer ovozi (speechSynthesis) ham iPhone'da birinchi marta teginishda.
+    if (!ttsUnlocked && window.speechSynthesis) {
+      ttsUnlocked = true;
+      try {
+        var u = new SpeechSynthesisUtterance(' ');
+        u.volume = 0;
+        window.speechSynthesis.speak(u);
+      } catch (e) {}
+    }
+  }
+  // Har teginishda: iPhone qo'ng'iroq yoki fon rejimidan keyin ovozni yana o'chiradi.
+  ['touchend', 'pointerup', 'click', 'keydown'].forEach(function (ev) {
+    window.addEventListener(ev, function () {
+      if (!ctx || ctx.state !== 'running' || !fxEl) unlock();
+    }, true);
+  });
+
+  window.robotStopSpeak = function () {
+    try { if (audio) { audio.pause(); audio.onended = null; audio = null; } } catch (e) {}
+  };
 
   function playBlob(b, onDone) {
     window.robotStopSpeak();
-    var el = new Audio(URL.createObjectURL(b));
+    var useFx = !!(fxEl && fxReady && ctx && ctx.state === 'running');
+    var el = useFx ? fxEl : (plainEl || new Audio());
     audio = el;
+    var old = el.src;
+    el.src = URL.createObjectURL(b);
+    if (old && old !== silentUrl && old.indexOf('blob:') === 0) { try { URL.revokeObjectURL(old); } catch (e) {} }
     el.preservesPitch = false;
     el.webkitPreservesPitch = false;
     el.mozPreservesPitch = false;
     el.playbackRate = 1.18;
-    var osc = null;
-    try {
-      if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-      ctx.resume();
-      osc = robotize(ctx, el);
-      beep(ctx, ctx.currentTime);
-    } catch (e) { /* effekt ishlamasa, oddiy ovoz bilan davom etadi */ }
-    el.onended = function () {
-      try { if (osc) osc.stop(); } catch (e) {}
-      onDone();
-    };
-    return new Promise(function (res) { setTimeout(res, osc ? 280 : 0); }).then(function () {
-      return el.play();
+    if (useFx) { try { beep(ctx, ctx.currentTime); } catch (e) {} }
+    el.onended = function () { el.onended = null; onDone(); };
+    return new Promise(function (res) { setTimeout(res, useFx ? 280 : 0); }).then(function () {
+      if (audio !== el) return;
+      var p = el.play();
+      // Brauzer ijroni to'xtatsa, boshqa modelni sinash foydasiz: "play:" xatosi.
+      return p && p.catch ? p.catch(function (e) {
+        throw new Error('play: ' + (e && e.name ? e.name : e));
+      }) : p;
     });
   }
 
@@ -139,9 +187,11 @@
       }).catch(function () {
         // CORS bo'lmasa: effektsiz, oddiy ijro.
         window.robotStopSpeak();
-        audio = new Audio(url);
-        audio.onended = function () { onDone(); };
-        return audio.play();
+        var el = plainEl || new Audio();
+        audio = el;
+        el.src = url;
+        el.onended = function () { el.onended = null; onDone(); };
+        return el.play();
       });
     }).catch(function (e) { onError(String(e)); });
   };
@@ -165,7 +215,7 @@
       }).catch(function (e) {
         var msg = String(e);
         // Kalit yoki limit muammosi bo'lsa, boshqa modelni sinashdan foyda yo'q.
-        if (/HTTP (401|402|429)/.test(msg)) { onError(msg); return; }
+        if (/HTTP (401|402|429)|play:/.test(msg)) { onError(msg); return; }
         attempt(i + 1, msg);
       });
     }
@@ -235,7 +285,7 @@
       }).catch(function (e) {
         var msg = String(e);
         // Kalit xato bo'lsa, boshqa modelni sinashdan foyda yo'q.
-        if (/HTTP 40[13]/.test(msg)) { onError(msg); return; }
+        if (/HTTP 40[13]|play:/.test(msg)) { onError(msg); return; }
         attempt(i + 1, msg);
       });
     }
@@ -274,7 +324,7 @@
   var stream = null, video = null, timer = null, run = 0;
   var mirror = true;
   var detector = null, kind = 'motion';
-  var mpPromise = null;
+  var mpPromise = null, mpBroken = false;
   var small = null, prev = null;
   var snapCanvas = null;
 
@@ -365,7 +415,14 @@
       });
       video = document.createElement('video');
       video.setAttribute('playsinline', '');
+      video.setAttribute('muted', '');
       video.muted = true;
+      video.autoplay = true;
+      // iPhone Safari sahifada bo'lmagan videoning kadrlarini yangilamaydi:
+      // ko'rinmas qilib sahifaga qo'yamiz (display:none ham to'xtatadi).
+      video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;' +
+          'opacity:0;pointer-events:none;z-index:-1';
+      document.body.appendChild(video);
       video.srcObject = s;
       return video.play().then(function () {
         if (my !== run) return;
@@ -378,6 +435,7 @@
         }
         // Yuklanguncha harakatni kuzatadi, MediaPipe tayyor bo'lgach yuzga o'tadi.
         function useMediaPipe() {
+          if (mpBroken) return;
           loadMediaPipe().then(function (d) {
             if (my !== run) return;
             detector = d; kind = 'mediapipe';
@@ -410,6 +468,10 @@
               if (kind === 'native') {
                 kind = 'motion'; detector = null; onReady(kind);
                 useMediaPipe();
+              } else if (kind === 'mediapipe') {
+                // Telefonda MediaPipe ishlamasa: qayta yuklamay, harakat bilan qoladi.
+                mpBroken = true;
+                kind = 'motion'; detector = null; onReady(kind);
               }
             }).then(function () { busy = false; });
           }
@@ -418,7 +480,18 @@
         step();
       });
     }).catch(function (e) {
-      if (my === run) onError(String(e && e.name ? e.name : e));
+      if (my !== run) return;
+      window.robotEyeStop();
+      var n = String(e && e.name ? e.name : e);
+      var uz = {
+        NotAllowedError: 'ruxsat berilmadi (NotAllowedError)',
+        SecurityError: 'ruxsat berilmadi (SecurityError)',
+        NotFoundError: 'kamera topilmadi (NotFoundError)',
+        OverconstrainedError: 'old kamera topilmadi (OverconstrainedError)',
+        NotReadableError: 'kamerani boshqa ilova band qilgan (NotReadableError)',
+        AbortError: 'kamera ochilmadi (AbortError)'
+      };
+      onError(uz[n] || n);
     });
   };
 
@@ -426,7 +499,11 @@
     run++;
     if (timer) { clearTimeout(timer); timer = null; }
     if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
-    if (video) { try { video.srcObject = null; } catch (e) {} video = null; }
+    if (video) {
+      try { video.srcObject = null; } catch (e) {}
+      try { if (video.parentNode) video.parentNode.removeChild(video); } catch (e) {}
+      video = null;
+    }
     prev = null;
   };
 

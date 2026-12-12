@@ -249,8 +249,10 @@
     return new Blob([h, bytes], { type: 'audio/wav' });
   }
 
+  // Topilmagan (404) model ro'yxatdan chiqadi: keyingi gapda vaqt yo'qotilmaydi.
+  var geminiTtsModels = ['gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview'];
   window.robotGeminiSpeak = function (key, text, onDone, onError) {
-    var models = ['gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview'];
+    var models = geminiTtsModels;
     function attempt(i, lastErr) {
       if (i >= models.length) { onError(lastErr); return; }
       fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
@@ -286,6 +288,11 @@
         var msg = String(e);
         // Kalit xato bo'lsa, boshqa modelni sinashdan foyda yo'q.
         if (/HTTP 40[13]|play:/.test(msg)) { onError(msg); return; }
+        if (/HTTP 404/.test(msg) && models.length > 1) {
+          models.splice(i, 1);
+          attempt(i, msg);
+          return;
+        }
         attempt(i + 1, msg);
       });
     }
@@ -554,4 +561,113 @@
       }
     } catch (e) { onError(String(e)); }
   };
+})();
+
+// Gemini quloq: mikrofondan ovozni yozib oladi (16 kHz WAV) va gap tugagach
+// beradi. Brauzerning o'z ovoz tanishi o'zbekchani bilmasa yoki ishlamasa,
+// shu ovoz Gemini'ga yuboriladi. Har brauzerda ishlaydi (iPhone ham).
+(function () {
+  var rec = null;
+
+  function toWav(chunks, inRate) {
+    var outRate = 16000, ratio = inRate / outRate, total = 0, i;
+    for (i = 0; i < chunks.length; i++) total += chunks[i].length;
+    var n = Math.floor(total / ratio);
+    var pcm = new DataView(new ArrayBuffer(44 + n * 2));
+    function s(o, t) { for (var k = 0; k < t.length; k++) pcm.setUint8(o + k, t.charCodeAt(k)); }
+    s(0, 'RIFF'); pcm.setUint32(4, 36 + n * 2, true); s(8, 'WAVE');
+    s(12, 'fmt '); pcm.setUint32(16, 16, true); pcm.setUint16(20, 1, true); pcm.setUint16(22, 1, true);
+    pcm.setUint32(24, outRate, true); pcm.setUint32(28, outRate * 2, true);
+    pcm.setUint16(32, 2, true); pcm.setUint16(34, 16, true);
+    s(36, 'data'); pcm.setUint32(40, n * 2, true);
+    // Hamma bo'laklarni bitta massivga, keyin o'rtacha olib 16 kHz ga tushiradi.
+    var all = new Float32Array(total), off = 0;
+    for (i = 0; i < chunks.length; i++) { all.set(chunks[i], off); off += chunks[i].length; }
+    for (i = 0; i < n; i++) {
+      var a = Math.floor(i * ratio), b = Math.min(total, Math.floor((i + 1) * ratio)), sum = 0;
+      for (var j = a; j < b; j++) sum += all[j];
+      var v = b > a ? sum / (b - a) : 0;
+      v = Math.max(-1, Math.min(1, v * 1.5));
+      pcm.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+    }
+    var bytes = new Uint8Array(pcm.buffer), bin = '';
+    for (i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
+  function finish(r, cancelled) {
+    if (r.done) return;
+    r.done = true;
+    clearInterval(r.timer);
+    try { r.proc.disconnect(); r.src.disconnect(); } catch (e) {}
+    try { r.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+    try { r.ctx.close(); } catch (e) {}
+    if (rec === r) rec = null;
+    if (cancelled) { r.onEnd(''); return; }
+    // Gap bo'lmagan bo'lsa, Gemini'ga bo'sh narsa yubormaymiz.
+    if (!r.spoke && !(r.manual && r.chunks.length > 4)) { r.onEnd(''); return; }
+    var b64 = '';
+    try { b64 = toWav(r.chunks, r.ctx.sampleRate); } catch (e) {}
+    r.onEnd(b64);
+  }
+
+  window.robotEarSupported = function () {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia &&
+        (window.AudioContext || window.webkitAudioContext));
+  };
+
+  // onLevel(0..1) ovoz balandligi, onEnd(base64Wav yoki '' agar gap bo'lmasa).
+  window.robotEarStart = function (onLevel, onEnd, onError) {
+    if (rec) finish(rec, true);
+    var AC = window.AudioContext || window.webkitAudioContext;
+    // AudioContext teginish ichida yaratiladi: iPhone shuni talab qiladi.
+    var ctx;
+    try { ctx = new AC(); ctx.resume(); } catch (e) { onError(String(e)); return; }
+    var r = { ctx: ctx, chunks: [], spoke: false, done: false, onEnd: onEnd };
+    rec = r;
+    navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    }).then(function (stream) {
+      r.stream = stream;
+      if (r.done) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+      r.src = ctx.createMediaStreamSource(stream);
+      r.proc = ctx.createScriptProcessor(4096, 1, 1);
+      var started = Date.now(), lastVoice = 0, floor = 0, frames = 0;
+      r.proc.onaudioprocess = function (e) {
+        if (r.done) return;
+        var d = e.inputBuffer.getChannelData(0);
+        r.chunks.push(new Float32Array(d));
+        var sum = 0;
+        for (var i = 0; i < d.length; i++) sum += d[i] * d[i];
+        var rms = Math.sqrt(sum / d.length);
+        frames++;
+        // Birinchi ~0,3 s: xonadagi shovqin darajasi.
+        if (frames <= 3) { floor = Math.min(0.05, Math.max(floor, rms)); return; }
+        var th = Math.max(0.015, floor * 2.5);
+        if (rms > th) { r.spoke = true; lastVoice = Date.now(); }
+        try { onLevel(Math.min(1, rms / (th * 4))); } catch (e2) {}
+      };
+      // Zero gain: ScriptProcessor ishlashi uchun ulanadi, ovoz chiqmaydi.
+      var mute = ctx.createGain(); mute.gain.value = 0;
+      r.src.connect(r.proc); r.proc.connect(mute); mute.connect(ctx.destination);
+      r.timer = setInterval(function () {
+        var now = Date.now();
+        if (r.spoke && now - lastVoice > 1300) finish(r, false);       // gap tugadi
+        else if (!r.spoke && now - started > 6000) finish(r, false);  // jimlik
+        else if (now - started > 12000) finish(r, false);             // eng ko'pi 12 s
+      }, 150);
+    }).catch(function (e) {
+      finish(r, true);
+      var n = String(e && e.name ? e.name : e);
+      onError(n === 'NotAllowedError' || n === 'SecurityError'
+          ? 'mikrofonga ruxsat berilmadi' : n);
+    });
+  };
+
+  // Tugmani yana bossa: yozilganini darhol yuboradi.
+  window.robotEarStop = function () { if (rec) { rec.manual = true; finish(rec, false); } };
+  window.robotEarCancel = function () { if (rec) finish(rec, true); };
+  window.addEventListener('pagehide', function () { if (rec) finish(rec, true); });
 })();

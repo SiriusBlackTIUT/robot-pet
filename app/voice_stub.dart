@@ -67,3 +67,17 @@ void webEyeStart(
 void webEyeStop() {}
 
 String webEyeSnap({int maxSide = 384, double quality = 0.6}) => "";
+
+bool get webEarSupported => false;
+
+void webEarStart(
+  void Function(double level) onLevel,
+  void Function(String wavBase64) onEnd,
+  void Function(String error) onError,
+) {
+  onError('not-supported');
+}
+
+void webEarStop() {}
+
+void webEarCancel() {}

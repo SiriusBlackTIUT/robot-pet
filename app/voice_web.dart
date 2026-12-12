@@ -178,3 +178,49 @@ String webEyeSnap({int maxSide = 384, double quality = 0.6}) {
     return "";
   }
 }
+
+// ---- Gemini quloq: mikrofondan WAV yozib oladi ----
+@JS('robotEarSupported')
+external JSBoolean _earSupported();
+
+@JS('robotEarStart')
+external void _earStart(JSFunction onLevel, JSFunction onEnd, JSFunction onError);
+
+@JS('robotEarStop')
+external void _earStop();
+
+@JS('robotEarCancel')
+external void _earCancel();
+
+bool get webEarSupported {
+  try {
+    return _earSupported().toDart;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// onEnd: 16 kHz WAV (base64), gap eshitilmagan bo'lsa "".
+void webEarStart(
+  void Function(double level) onLevel,
+  void Function(String wavBase64) onEnd,
+  void Function(String error) onError,
+) {
+  _earStart(
+    ((JSNumber l) => onLevel(l.toDartDouble)).toJS,
+    ((JSString w) => onEnd(w.toDart)).toJS,
+    ((JSString e) => onError(e.toDart)).toJS,
+  );
+}
+
+void webEarStop() {
+  try {
+    _earStop();
+  } catch (_) {}
+}
+
+void webEarCancel() {
+  try {
+    _earCancel();
+  } catch (_) {}
+}

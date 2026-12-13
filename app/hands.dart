@@ -234,7 +234,8 @@ double _pop(double t) => t < 0.35 ? sin(t / 0.35 * pi) * 0.06 : 0;
 /// "cover" holatida ko'zlarni yopib turadi.
 void paintHands(Canvas canvas, Size size, HandState hs, Color color) {
   if (!hs.visible) return;
-  final s = min(size.width * 0.11, size.height * 0.26);
+  // Telefon tik turganda qo'llar kichkina ko'rinmasin.
+  final s = min(size.width * (size.width < 600 ? 0.16 : 0.11), size.height * 0.26);
   final fill = Paint()
     ..color = color
     ..isAntiAlias = true;

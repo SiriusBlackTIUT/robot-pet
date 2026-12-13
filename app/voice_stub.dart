@@ -81,3 +81,18 @@ void webEarStart(
 void webEarStop() {}
 
 void webEarCancel() {}
+
+void webLiveStart(String key, String model, String voice, String system,
+    void Function(String type, String text) onEvent) {
+  onEvent('error', 'not-supported');
+}
+
+void webLiveStop() {}
+
+void webLiveInterrupt() {}
+
+void webHandsStart(void Function(String gesture, double score) onGesture) {
+  onGesture('error:not-supported', 0);
+}
+
+void webHandsStop() {}

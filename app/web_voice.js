@@ -51,37 +51,57 @@
     o.start(t0); o.stop(t0 + 0.26);
   }
 
-  // Robot ovozi: balandroq ton + halqa modulyatsiya + metall aks-sado.
-  function robotize(c, el) {
-    var src = c.createMediaElementSource(el);
+  // EVE uslubidagi robot ovozi: baland, elektron, metall jarangli.
+  // Kirish tuguni qaytadi: unga ulangan har qanday ovoz shu effektdan o'tadi.
+  function robotChain(c) {
+    var input = c.createGain();
     var master = c.createGain();
     master.gain.value = 1.0;
     master.connect(c.destination);
 
-    var dry = c.createGain();
-    dry.gain.value = 0.65;
-    src.connect(dry); dry.connect(master);
+    // Pastki shovqinni kesib, ovozni ingichka va tiniq qiladi.
+    var hp = c.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 260;
+    var air = c.createBiquadFilter();
+    air.type = 'peaking'; air.frequency.value = 3200; air.Q.value = 0.9; air.gain.value = 5;
+    input.connect(hp); hp.connect(air);
 
+    var dry = c.createGain();
+    dry.gain.value = 0.55;
+    air.connect(dry); dry.connect(master);
+
+    // Halqa modulyatsiya: "elektron" jarang.
     var ring = c.createGain();
     ring.gain.value = 0;
     var osc = c.createOscillator();
     osc.type = 'sine';
-    osc.frequency.value = 48;
+    osc.frequency.value = 72;
     osc.connect(ring.gain);
     osc.start();
     var wet = c.createGain();
-    wet.gain.value = 0.55;
-    src.connect(ring); ring.connect(wet); wet.connect(master);
+    wet.gain.value = 0.6;
+    air.connect(ring); ring.connect(wet); wet.connect(master);
 
+    // Qisqa metall aks-sado.
     var delay = c.createDelay(0.05);
-    delay.delayTime.value = 0.011;
+    delay.delayTime.value = 0.008;
     var fb = c.createGain();
-    fb.gain.value = 0.3;
+    fb.gain.value = 0.35;
     var echo = c.createGain();
-    echo.gain.value = 0.35;
-    src.connect(delay); delay.connect(fb); fb.connect(delay);
+    echo.gain.value = 0.3;
+    air.connect(delay); delay.connect(fb); fb.connect(delay);
     delay.connect(echo); echo.connect(master);
-    return osc;
+    return input;
+  }
+  // Ovoz balandligi (1 = o'zgarishsiz). Tezlik ham shunga mos ortadi.
+  var ROBOT_PITCH = 1.22;
+  // Jonli suhbat (boshqa blokda) ham shu ovozdan foydalanadi.
+  window.robotVoiceChain = robotChain;
+  window.robotVoicePitch = ROBOT_PITCH;
+
+  function robotize(c, el) {
+    var src = c.createMediaElementSource(el);
+    src.connect(robotChain(c));
   }
 
   // Telefonda (ayniqsa iPhone'da) ovoz faqat barmoq tekkan paytda "ochiladi".
@@ -148,7 +168,7 @@
     el.preservesPitch = false;
     el.webkitPreservesPitch = false;
     el.mozPreservesPitch = false;
-    el.playbackRate = 1.18;
+    el.playbackRate = 1.3;
     if (useFx) { try { beep(ctx, ctx.currentTime); } catch (e) {} }
     el.onended = function () { el.onended = null; onDone(); };
     return new Promise(function (res) { setTimeout(res, useFx ? 280 : 0); }).then(function () {
@@ -265,11 +285,11 @@
             content: [{
               type: 'text',
               text: text,
-              annotations: [{ type: 'speech_metadata', style: "quvnoq, qiziquvchan kichkina robot, o'zbek tilida" }]
+              annotations: [{ type: 'speech_metadata', style: "baland, ingichka, quvnoq kichkina robot qiz ovozi, qisqa so'zlar, o'zbek tilida" }]
             }]
           }],
           response_format: { type: 'audio' },
-          generation_config: { speech_config: [{ voice: 'Puck' }] }
+          generation_config: { speech_config: [{ voice: 'Leda' }] }
         })
       }).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -711,10 +731,13 @@
     }
     var src = s.ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(s.ctx.destination);
+    var pitch = window.robotVoicePitch || 1;
+    src.playbackRate.value = pitch;
+    if (!s.fx) { try { s.fx = window.robotVoiceChain(s.ctx); } catch (e) { s.fx = s.ctx.destination; } }
+    src.connect(s.fx);
     var at = Math.max(s.ctx.currentTime + 0.04, s.next);
     src.start(at);
-    s.next = at + buf.duration;
+    s.next = at + buf.duration / pitch;
     s.sources.push(src);
     src.onended = function () {
       var k = s.sources.indexOf(src);

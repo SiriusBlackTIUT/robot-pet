@@ -211,7 +211,8 @@ class Brain {
     return "Sen $petName: telefon ekranida yashaydigan kichkina, quvnoq, qiziquvchan robot-uy hayvonisan. "
         "Foydalanuvchi bilan ovozda jonli gaplashyapsan. Odatda o'zbek tilida gapir; "
         "foydalanuvchi rus yoki ingliz tilida gapirsa, o'sha tilda javob ber. "
-        "Javobing juda qisqa bo'lsin: 1-2 gap, tabiiy og'zaki nutq, ro'yxat va belgilarsiz. "
+        "Kichkina robotlardek gapir: odatda 1-3 so'z, ko'pi bilan bitta qisqa gap, "
+        "ro'yxat va belgilarsiz. Ba'zan o'z ismingni yoki foydalanuvchi ismini quvnoq aytib qo'y. "
         "Do'stona, iliq bo'l, kerak bo'lsa hazil qil. $who$facts$last"
         "Ba'zan kameradan (ko'zingdan) kadr keladi: savol ko'rinishga tegishli bo'lsa, unga tayan. "
         "Foydalanuvchi haqida keyin ham kerak bo'ladigan yangi muhim narsani bilsang, remember funksiyasini chaqir.";
@@ -292,7 +293,7 @@ class Brain {
     final who = mem.name == null ? "" : "Foydalanuvchining ismi: ${mem.name}.";
     final system =
         "Sen $petName: telefon ekranida yashaydigan kichkina, quvnoq, qiziquvchan robot-uy hayvonisan. "
-        "Faqat o'zbek tilida, lotin yozuvida gapir. Javobing juda qisqa bo'lsin: 1-2 gap, og'zaki nutqqa mos, "
+        "Faqat o'zbek tilida, lotin yozuvida gapir. Kichkina robotlardek gapir: odatda 1-3 so'z, ko'pi bilan bitta qisqa gap, "
         "emoji va markdown ishlatma. Do'stona bo'l, kerak bo'lsa hazil qil. $who $facts "
         "Hozirgi vaqt: ${DateTime.now()}. "
         "Javobni FAQAT JSON ko'rinishida ber: "
@@ -750,7 +751,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _roboTurn = false;
     _setMood(Mood.surprised, hand: Hand.listen, handSeconds: 0);
     setState(() => _say = "🎧 Ulanyapman...");
-    webvoice.webLiveStart(mem.geminiKey!, _liveModel, mem.liveVoice ?? "",
+    webvoice.webLiveStart(mem.geminiKey!, _liveModel,
+        (mem.liveVoice ?? "").isEmpty ? "Leda" : mem.liveVoice!,
         brain.liveSystem(), _onLive);
   }
 
@@ -1242,7 +1244,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
             mainAxisSize: MainAxisSize.min,
             children: [
               field(cg, "Gemini kaliti (aql, bepul)", secret: true),
-              field(cl, "Jonli suhbat ovozi (masalan: Sulafat, Kore, Puck)"),
+              field(cl, "Jonli suhbat ovozi (bo'sh = Leda; yana: Zephyr, Kore, Puck)"),
               field(ce, "ElevenLabs kaliti (eng tabiiy ovoz)", secret: true),
               field(cv, "ElevenLabs ovoz ID (ixtiyoriy)"),
               field(ca, "Aisha kaliti (o'zbek ovozi, bepul)", secret: true),

@@ -515,6 +515,7 @@
   };
 
   window.robotEyeOn = function () { return !!(stream && video && video.readyState >= 2); };
+  window.robotEyeVideo = function () { return video; };
 
   // Ochiq kameradan darhol kichik JPEG kadr (kutish yo'q). Bo'lmasa ''.
   window.robotEyeSnap = function (maxSide, quality) {
@@ -670,4 +671,272 @@
   window.robotEarStop = function () { if (rec) { rec.manual = true; finish(rec, false); } };
   window.robotEarCancel = function () { if (rec) finish(rec, true); };
   window.addEventListener('pagehide', function () { if (rec) finish(rec, true); });
+})();
+
+
+// Jonli suhbat (Gemini Live): mikrofon ovozi to'xtovsiz Gemini'ga oqadi,
+// javob ham ovoz bo'lib bo'laklab keladi. Matnga aylantirib, keyin alohida
+// ovozga aylantirish yo'q: javob soniya ichida boshlanadi.
+(function () {
+  var L = null;
+  var URL_WS = 'wss://generativelanguage.googleapis.com/ws/' +
+      'google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=';
+
+  function b64FromBytes(u8) {
+    var bin = '';
+    for (var i = 0; i < u8.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
+  function send(s, obj) {
+    try { if (s.ws && s.ws.readyState === 1) s.ws.send(JSON.stringify(obj)); } catch (e) {}
+  }
+
+  function stopPlay(s) {
+    s.sources.forEach(function (x) { try { x.stop(); } catch (e) {} });
+    s.sources = [];
+    s.next = 0;
+  }
+
+  function playPcm(s, data, mime) {
+    var rate = parseInt(((mime || '').match(/rate=(\d+)/) || [0, 24000])[1], 10);
+    var bin = atob(data), n = bin.length >> 1;
+    if (!n) return;
+    var buf = s.ctx.createBuffer(1, n, rate), ch = buf.getChannelData(0);
+    for (var i = 0; i < n; i++) {
+      var v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+      ch[i] = (v >= 0x8000 ? v - 0x10000 : v) / 0x8000;
+    }
+    var src = s.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(s.ctx.destination);
+    var at = Math.max(s.ctx.currentTime + 0.04, s.next);
+    src.start(at);
+    s.next = at + buf.duration;
+    s.sources.push(src);
+    src.onended = function () {
+      var k = s.sources.indexOf(src);
+      if (k >= 0) s.sources.splice(k, 1);
+    };
+  }
+
+  function cleanup(s) {
+    s.closed = true;
+    clearInterval(s.timer);
+    try { if (s.proc) { s.proc.disconnect(); s.src.disconnect(); } } catch (e) {}
+    try { if (s.stream) s.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+    stopPlay(s);
+    try { s.ctx.close(); } catch (e) {}
+    if (L === s) L = null;
+  }
+
+  // onEvent(turi, matn): ready, user, robo, speaking(1/0), turn, interrupted,
+  // remember, error, closed.
+  window.robotLiveStart = function (key, model, voice, system, onEvent) {
+    window.robotLiveStop();
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var ctx;
+    try { ctx = new AC(); ctx.resume(); } catch (e) { onEvent('error', String(e)); return; }
+    var s = { ctx: ctx, sources: [], next: 0, ready: false, closed: false,
+              speaking: false, attempt: 0, lastFrame: 0, chain: Promise.resolve() };
+    L = s;
+    function ev(t, x) { if (L === s || t === 'closed' || t === 'error') { try { onEvent(t, x || ''); } catch (e) {} } }
+
+    // Sozlamalar: avval ovoz va eslab qolish bilan, rad etilsa soddaroq.
+    function setupMsg(n) {
+      var st = {
+        model: 'models/' + model,
+        generationConfig: { responseModalities: ['AUDIO'] },
+        systemInstruction: { parts: [{ text: system }] },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {}
+      };
+      if (n === 0 && voice) {
+        st.generationConfig.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } };
+      }
+      if (n <= 1) {
+        st.contextWindowCompression = { slidingWindow: {} };
+        st.tools = [{ functionDeclarations: [{
+          name: 'remember',
+          description: "Foydalanuvchi haqida keyin ham kerak bo'ladigan yangi muhim narsani eslab qolish " +
+              "(yoqtirgan narsalari, yaqinlari, ishi, rejalari). Parol, karta, kasallik yozilmaydi.",
+          parameters: { type: 'OBJECT', properties: { fact: { type: 'STRING' } }, required: ['fact'] }
+        }] }];
+      }
+      return { setup: st };
+    }
+
+    function handle(m) {
+      if (s.closed) return;
+      if (m.setupComplete) { s.ready = true; ev('ready'); return; }
+      var sc = m.serverContent;
+      if (sc) {
+        if (sc.interrupted) { stopPlay(s); ev('interrupted'); }
+        if (sc.inputTranscription && sc.inputTranscription.text) ev('user', sc.inputTranscription.text);
+        if (sc.outputTranscription && sc.outputTranscription.text) ev('robo', sc.outputTranscription.text);
+        var parts = (sc.modelTurn && sc.modelTurn.parts) || [];
+        parts.forEach(function (p) {
+          var d = p.inlineData || p.inline_data;
+          if (d && d.data && String(d.mimeType || d.mime_type || 'audio').indexOf('audio') === 0) {
+            playPcm(s, d.data, d.mimeType || d.mime_type);
+            if (!s.speaking) { s.speaking = true; ev('speaking', '1'); }
+          }
+        });
+        if (sc.turnComplete) ev('turn');
+      }
+      var calls = m.toolCall && m.toolCall.functionCalls;
+      if (calls && calls.length) {
+        send(s, { toolResponse: { functionResponses: calls.map(function (c) {
+          if (c.name === 'remember' && c.args && c.args.fact) ev('remember', String(c.args.fact));
+          return { id: c.id, name: c.name, response: { result: 'ok' } };
+        }) } });
+      }
+    }
+
+    function connect() {
+      var ws;
+      try { ws = new WebSocket(URL_WS + encodeURIComponent(key)); } catch (e) { ev('error', String(e)); cleanup(s); return; }
+      s.ws = ws;
+      ws.onopen = function () { send(s, setupMsg(s.attempt)); };
+      ws.onmessage = function (e) {
+        var d = e.data;
+        s.chain = s.chain.then(function () {
+          return typeof d === 'string' ? d : (d.text ? d.text() : new Response(d).text());
+        }).then(function (t) {
+          try { handle(JSON.parse(t)); } catch (x) {}
+        });
+      };
+      ws.onclose = function (e) {
+        if (s.closed || ws !== s.ws) return;
+        // Sozlash rad etildi: soddaroq sozlama bilan qayta urinadi.
+        if (!s.ready && s.attempt < 2) { s.attempt++; connect(); return; }
+        var why = (e.code || '') + (e.reason ? ' ' + e.reason : '');
+        ev(s.ready ? 'closed' : 'error', why);
+        cleanup(s);
+      };
+    }
+
+    navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    }).then(function (stream) {
+      if (s.closed) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+      s.stream = stream;
+      s.src = ctx.createMediaStreamSource(stream);
+      s.proc = ctx.createScriptProcessor(4096, 1, 1);
+      var ratio = ctx.sampleRate / 16000;
+      s.proc.onaudioprocess = function (e) {
+        if (!s.ready || s.closed) return;
+        var d = e.inputBuffer.getChannelData(0);
+        var n = Math.floor(d.length / ratio);
+        var out = new Int16Array(n);
+        // Robo gapirayotganda o'z ovozini eshitib, o'zini to'xtatmasin:
+        // shu payt jimlik yuboriladi. To'xtatish uchun ekranga teging.
+        var quiet = ctx.currentTime < s.next + 0.3;
+        var sum = 0;
+        if (!quiet) {
+          for (var i = 0; i < n; i++) {
+            var a = Math.floor(i * ratio), b = Math.floor((i + 1) * ratio), v = 0;
+            for (var j = a; j < b; j++) v += d[j];
+            v = Math.max(-1, Math.min(1, v / Math.max(1, b - a)));
+            sum += v * v;
+            out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+          }
+        }
+        send(s, { realtimeInput: { audio: {
+          data: b64FromBytes(new Uint8Array(out.buffer)), mimeType: 'audio/pcm;rate=16000' } } });
+        // Gapirayotganda kamera yoniq bo'lsa, bitta kadr ham ketadi (3 s da bir).
+        var now = Date.now();
+        if (!quiet && n && Math.sqrt(sum / n) > 0.03 && now - s.lastFrame > 3000 &&
+            window.robotEyeOn && window.robotEyeOn()) {
+          s.lastFrame = now;
+          var jpg = window.robotEyeSnap(512, 0.6);
+          if (jpg) send(s, { realtimeInput: { video: { data: jpg, mimeType: 'image/jpeg' } } });
+        }
+      };
+      var mute = ctx.createGain(); mute.gain.value = 0;
+      s.src.connect(s.proc); s.proc.connect(mute); mute.connect(ctx.destination);
+      connect();
+    }).catch(function (e) {
+      var n = String(e && e.name ? e.name : e);
+      ev('error', n === 'NotAllowedError' || n === 'SecurityError' ? 'mikrofonga ruxsat berilmadi' : n);
+      cleanup(s);
+    });
+
+    s.timer = setInterval(function () {
+      if (s.speaking && ctx.currentTime > s.next + 0.05) { s.speaking = false; ev('speaking', '0'); }
+    }, 150);
+  };
+
+  // Robo gapini bo'lish (ekranga teginganda).
+  window.robotLiveInterrupt = function () { if (L) stopPlay(L); };
+
+  window.robotLiveStop = function () {
+    var s = L;
+    if (!s) return;
+    try { if (s.ws) s.ws.close(1000); } catch (e) {}
+    cleanup(s);
+  };
+  window.addEventListener('pagehide', function () { window.robotLiveStop(); });
+})();
+
+// Qo'l ishoralari kamerada (MediaPipe GestureRecognizer): musht, kaft,
+// V-belgi, bosh barmoq va h.k. Ko'z (kamera) yoniq bo'lishi kerak.
+(function () {
+  var MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+  var MODEL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/' +
+      'gesture_recognizer/float16/1/gesture_recognizer.task';
+  var rec = null, loading = null, timer = null, run = 0;
+
+  function load() {
+    if (rec) return Promise.resolve(rec);
+    if (!loading) {
+      loading = import(MP_URL + '/vision_bundle.mjs').then(function (mp) {
+        return mp.FilesetResolver.forVisionTasks(MP_URL + '/wasm').then(function (files) {
+          var o = function (delegate) {
+            return { baseOptions: { modelAssetPath: MODEL, delegate: delegate },
+                     runningMode: 'VIDEO', numHands: 1 };
+          };
+          return mp.GestureRecognizer.createFromOptions(files, o('GPU')).catch(function () {
+            return mp.GestureRecognizer.createFromOptions(files, o('CPU'));
+          });
+        });
+      }).then(function (r) { rec = r; return r; });
+      loading.catch(function () { loading = null; });
+    }
+    return loading;
+  }
+
+  // onGesture(nom, ishonch): Closed_Fist, Open_Palm, Victory, Thumb_Up,
+  // Thumb_Down, Pointing_Up, ILoveYou yoki 'none'. Xato bo'lsa 'error:...'.
+  window.robotHandsStart = function (onGesture) {
+    window.robotHandsStop();
+    var my = ++run, lastT = 0;
+    load().then(function (r) {
+      if (my !== run) return;
+      onGesture('ready', 1);
+      function step() {
+        if (my !== run) return;
+        var v = window.robotEyeVideo && window.robotEyeVideo();
+        if (v && v.readyState >= 2 && v.videoWidth) {
+          try {
+            var t = Math.max(performance.now(), lastT + 1);
+            lastT = t;
+            var res = r.recognizeForVideo(v, t);
+            var g = res.gestures && res.gestures[0] && res.gestures[0][0];
+            if (g && g.categoryName && g.categoryName !== 'None') onGesture(g.categoryName, g.score);
+            else onGesture('none', 0);
+          } catch (e) { onGesture('error:' + e, 0); return; }
+        }
+        timer = setTimeout(step, 180);
+      }
+      step();
+    }).catch(function (e) { if (my === run) onGesture('error:' + e, 0); });
+  };
+
+  window.robotHandsStop = function () {
+    run++;
+    if (timer) { clearTimeout(timer); timer = null; }
+  };
 })();

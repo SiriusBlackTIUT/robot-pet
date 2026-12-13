@@ -224,3 +224,52 @@ void webEarCancel() {
     _earCancel();
   } catch (_) {}
 }
+
+// ---- jonli suhbat (Gemini Live) ----
+@JS('robotLiveStart')
+external void _liveStart(JSString key, JSString model, JSString voice,
+    JSString system, JSFunction onEvent);
+
+@JS('robotLiveStop')
+external void _liveStop();
+
+@JS('robotLiveInterrupt')
+external void _liveInterrupt();
+
+/// onEvent(turi, matn): ready, user, robo, speaking ("1"/"0"), turn,
+/// interrupted, remember, error, closed.
+void webLiveStart(String key, String model, String voice, String system,
+    void Function(String type, String text) onEvent) {
+  _liveStart(key.toJS, model.toJS, voice.toJS, system.toJS,
+      ((JSString t, JSString x) => onEvent(t.toDart, x.toDart)).toJS);
+}
+
+void webLiveStop() {
+  try {
+    _liveStop();
+  } catch (_) {}
+}
+
+void webLiveInterrupt() {
+  try {
+    _liveInterrupt();
+  } catch (_) {}
+}
+
+// ---- kameradagi qo'l ishoralari ----
+@JS('robotHandsStart')
+external void _handsStart(JSFunction onGesture);
+
+@JS('robotHandsStop')
+external void _handsStop();
+
+void webHandsStart(void Function(String gesture, double score) onGesture) {
+  _handsStart(
+      ((JSString g, JSNumber sc) => onGesture(g.toDart, sc.toDartDouble)).toJS);
+}
+
+void webHandsStop() {
+  try {
+    _handsStop();
+  } catch (_) {}
+}

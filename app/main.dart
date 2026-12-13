@@ -81,6 +81,7 @@ class Memory {
   String? aishaKey;
   String? elevenKey;
   String? elevenVoice;
+  String? liveVoice; // jonli suhbat ovozi (Gemini), bo'sh = standart
   String? azureKey;
   String? azureRegion;
   int bestReactMs = 0; // chaqqonlik rekordi (ms, 0 = hali yo'q)
@@ -96,6 +97,7 @@ class Memory {
     aishaKey = _p.getString('aishaKey');
     elevenKey = _p.getString('elevenKey');
     elevenVoice = _p.getString('elevenVoice');
+    liveVoice = _p.getString('liveVoice');
     azureKey = _p.getString('azureKey');
     azureRegion = _p.getString('azureRegion');
     name = _p.getString('name');
@@ -138,6 +140,7 @@ class Memory {
     await _p.setString('aishaKey', aishaKey ?? '');
     await _p.setString('elevenKey', elevenKey ?? '');
     await _p.setString('elevenVoice', elevenVoice ?? '');
+    await _p.setString('liveVoice', liveVoice ?? '');
     await _p.setString('azureKey', azureKey ?? '');
     await _p.setString('azureRegion', azureRegion ?? '');
     if (name != null) await _p.setString('name', name!);
@@ -194,6 +197,34 @@ class Brain {
 
   // Suhbat tarixi xotirada saqlanadi (ilova qayta ochilganda ham davom etadi).
   List<Map<String, String>> get _history => mem.history;
+
+  // Jonli suhbat uchun ko'rsatma: JSON yo'q, ovoz bilan gaplashadi.
+  String liveSystem() {
+    final facts = mem.facts.isEmpty
+        ? ""
+        : "Foydalanuvchi haqida bilganlaring: ${mem.facts.join('; ')}. "
+            "Bularni kerak bo'lganda tabiiy ishlat. ";
+    final who = mem.name == null ? "" : "Foydalanuvchining ismi: ${mem.name}. ";
+    final last = _history.isEmpty
+        ? ""
+        : "Oxirgi suhbatdan parcha: ${_history.map((m) => "${m["role"] == "user" ? "U" : "Sen"}: ${m["content"]}").join(" | ")}. ";
+    return "Sen $petName: telefon ekranida yashaydigan kichkina, quvnoq, qiziquvchan robot-uy hayvonisan. "
+        "Foydalanuvchi bilan ovozda jonli gaplashyapsan. Odatda o'zbek tilida gapir; "
+        "foydalanuvchi rus yoki ingliz tilida gapirsa, o'sha tilda javob ber. "
+        "Javobing juda qisqa bo'lsin: 1-2 gap, tabiiy og'zaki nutq, ro'yxat va belgilarsiz. "
+        "Do'stona, iliq bo'l, kerak bo'lsa hazil qil. $who$facts$last"
+        "Ba'zan kameradan (ko'zingdan) kadr keladi: savol ko'rinishga tegishli bo'lsa, unga tayan. "
+        "Foydalanuvchi haqida keyin ham kerak bo'ladigan yangi muhim narsani bilsang, remember funksiyasini chaqir.";
+  }
+
+  // Jonli suhbatdagi gapni oddiy suhbat tarixiga ham qo'shadi.
+  void addLiveTurn(String user, String robo) {
+    if (user.trim().isEmpty || robo.trim().isEmpty) return;
+    _history.add({"role": "user", "content": user.trim()});
+    _history.add({"role": "assistant", "content": jsonEncode({"mood": "neutral", "text": robo.trim()})});
+    _trimHistory();
+    mem.save();
+  }
 
   // Tarixni qisqartiradi. Birinchi xabar doim foydalanuvchiniki bo'lishi kerak
   // (Claude API shuni talab qiladi).
@@ -695,6 +726,114 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   int _earBars = -1;
 
+  // ---- jonli suhbat (Gemini Live) ----
+  // 🎤 bir marta bosiladi: Robo to'xtovsiz tinglaydi va darhol ovozda javob
+  // beradi. Yana bosilsa tugaydi. Robo gapirayotganda ekranga teging: to'xtaydi.
+  static const _liveModel = "gemini-4-live";
+  bool _live = false;
+  bool _liveReady = false;
+  bool _liveBroken = false; // ulanmasa, keyingi safar Gemini quloq ishlatiladi
+  String _liveUser = "", _liveRobo = "";
+  bool _roboTurn = false;
+
+  void _toggleLive() {
+    if (_live) {
+      _stopLive(say: "Suhbat tugadi. Yana gaplashamiz! 👋");
+      return;
+    }
+    _tts.stop();
+    webvoice.webStopSpeak();
+    _sayTimer?.cancel();
+    _live = true;
+    _liveReady = false;
+    _liveUser = _liveRobo = "";
+    _roboTurn = false;
+    _setMood(Mood.surprised, hand: Hand.listen, handSeconds: 0);
+    setState(() => _say = "🎧 Ulanyapman...");
+    webvoice.webLiveStart(mem.geminiKey!, _liveModel, mem.liveVoice ?? "",
+        brain.liveSystem(), _onLive);
+  }
+
+  void _stopLive({String? say}) {
+    webvoice.webLiveStop();
+    if (_liveUser.isNotEmpty && _liveRobo.isNotEmpty) {
+      brain.addLiveTurn(_liveUser, _liveRobo);
+    }
+    _live = false;
+    _liveReady = false;
+    if (!mounted) return;
+    setState(() {});
+    if (say != null) {
+      _setMood(Mood.happy, revertAfter: const Duration(seconds: 2), hand: Hand.wave);
+      _speak(say, seconds: 3);
+    }
+  }
+
+  void _onLive(String type, String text) {
+    if (!mounted) return;
+    _touched();
+    _asleep = false;
+    switch (type) {
+      case 'ready':
+        _liveReady = true;
+        _setMood(Mood.happy, hand: Hand.listen, handSeconds: 0);
+        setState(() => _say = "🎧 Gapiring, eshityapman");
+        break;
+      case 'user':
+        if (_roboTurn) {
+          // Yangi gap boshlandi: oldingi juftlik tarixga.
+          brain.addLiveTurn(_liveUser, _liveRobo);
+          _liveUser = _liveRobo = "";
+          _roboTurn = false;
+        }
+        _liveUser += text;
+        _sayTimer?.cancel();
+        setState(() => _say = "🎤 ${_liveUser.trim()}");
+        break;
+      case 'robo':
+        _roboTurn = true;
+        _liveRobo += text;
+        _sayTimer?.cancel();
+        setState(() => _say = _liveRobo.trim());
+        break;
+      case 'speaking':
+        if (text == '1') {
+          _setMood(Mood.happy, hand: Hand.talk, handSeconds: 0);
+        } else {
+          _setMood(Mood.neutral, hand: Hand.listen, handSeconds: 0);
+        }
+        break;
+      case 'interrupted':
+        _setMood(Mood.surprised, revertAfter: const Duration(seconds: 1), hand: Hand.listen, handSeconds: 0);
+        break;
+      case 'turn':
+        _roboTurn = true;
+        break;
+      case 'remember':
+        if (mem.addFact(text)) {
+          mem.save();
+          setState(() => _say = "${_say ?? ""}\n💾 eslab qoldim");
+        }
+        break;
+      case 'error':
+        final wasReady = _liveReady;
+        _stopLive();
+        if (!wasReady) _liveBroken = true;
+        _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
+        _speak(
+            wasReady
+                ? "Suhbat uzildi ($text). 🎤 ni yana bosing."
+                : "Jonli suhbat ulanmadi ($text). Endi 🎤 oddiy rejimda ishlaydi.",
+            seconds: 7);
+        break;
+      case 'closed':
+        _stopLive();
+        _setMood(Mood.sleepy, revertAfter: const Duration(seconds: 2));
+        _speak("Suhbat tugadi ($text). 🎤 ni yana bosing.", seconds: 5);
+        break;
+    }
+  }
+
   void _toggleEar() {
     if (_listening) {
       webvoice.webEarStop(); // yozilganini darhol yuboradi
@@ -944,7 +1083,9 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     if (kIsWeb) {
       // Gemini kaliti bo'lsa, Gemini quloq: o'zbekchani brauzerdan yaxshi
       // tushunadi va iPhone'da ham ishlaydi. Kalit bo'lmasa, brauzer tanishi.
-      if (_hasGemini && webvoice.webEarSupported) {
+      if (_live || (_hasGemini && webvoice.webEarSupported && !_liveBroken)) {
+        _toggleLive();
+      } else if (_hasGemini && webvoice.webEarSupported) {
         _toggleEar();
       } else {
         _toggleWebListen();
@@ -1079,6 +1220,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     final c3 = TextEditingController(text: mem.azureRegion ?? "");
     final ce = TextEditingController(text: mem.elevenKey ?? "");
     final cv = TextEditingController(text: mem.elevenVoice ?? "");
+    final cl = TextEditingController(text: mem.liveVoice ?? "");
     Widget field(TextEditingController c, String hint, {bool secret = false}) =>
         TextField(
           controller: c,
@@ -1100,6 +1242,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
             mainAxisSize: MainAxisSize.min,
             children: [
               field(cg, "Gemini kaliti (aql, bepul)", secret: true),
+              field(cl, "Jonli suhbat ovozi (masalan: Sulafat, Kore, Puck)"),
               field(ce, "ElevenLabs kaliti (eng tabiiy ovoz)", secret: true),
               field(cv, "ElevenLabs ovoz ID (ixtiyoriy)"),
               field(ca, "Aisha kaliti (o'zbek ovozi, bepul)", secret: true),
@@ -1122,6 +1265,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       mem.aishaKey = ca.text.trim();
       mem.elevenKey = ce.text.trim();
       mem.elevenVoice = cv.text.trim();
+      mem.liveVoice = cl.text.trim();
+      _liveBroken = false;
       _elevenFails = 0;
       _geminiVoiceFails = 0;
       mem.claudeKey = c1.text.trim();
@@ -1193,6 +1338,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     webvoice.webEyeStart("user", _onFace, _onEyeReady, (e) {
       if (!mounted) return;
       final wasOn = _eyeOn || _eyeStarting;
+      webvoice.webHandsStop();
+      _handsOn = false;
       _eyeOn = false;
       _eyeStarting = false;
       _facePresent = false;
@@ -1205,6 +1352,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   void _eyeOff({bool quiet = false}) {
     webvoice.webEyeStop();
+    webvoice.webHandsStop();
+    _handsOn = false;
     _eyeOn = false;
     _eyeStarting = false;
     _facePresent = false;
@@ -1222,6 +1371,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _eyeOn = true;
     _eyeStarting = false;
     setState(() {});
+    if (!_handsOn) {
+      _handsOn = true;
+      webvoice.webHandsStart(_onGesture);
+    }
     if (_firstLook) return;
     _firstLook = true;
     if (_hasGemini) {
@@ -1232,6 +1385,60 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       _speak("Ko'zim ochiq! Sizga qarab turaman 👀\n"
           "(⚙️ da Gemini kaliti bo'lsa, ko'rganimni ham aytaman)", seconds: 6);
     }
+  }
+
+  // ---- kameradagi qo'l ishoralari ----
+  // Ko'z yoniq bo'lsa, Robo qo'lingizni ham ko'radi: tosh-qaychi-qog'ozda
+  // ✊ ✌️ ✋ ko'rsatib o'ynaysiz; oddiy paytda 👋 👍 👎 ✌️ 🤟 ga javob beradi.
+  bool _handsOn = false;
+  String _gLast = "";
+  int _gCount = 0;
+  DateTime _gActed = DateTime(2000);
+
+  void _onGesture(String g, double score) {
+    if (!mounted || !_eyeOn) return;
+    if (g == 'ready' || g.startsWith('error')) return;
+    if (g == 'none' || score < 0.55) {
+      _gLast = "";
+      _gCount = 0;
+      return;
+    }
+    if (g == _gLast) {
+      _gCount++;
+    } else {
+      _gLast = g;
+      _gCount = 1;
+    }
+    if (_gCount != 3) return; // ~0,5 s bir xil ishora: tasodif emas
+    final now = DateTime.now();
+    _touched();
+    if (games.active == Game.rps) {
+      const map = {"Closed_Fist": 0, "Victory": 1, "Open_Palm": 2};
+      final m = map[g];
+      if (m != null && !_rpsBusy && now.difference(_gActed).inMilliseconds > 2500) {
+        _gActed = now;
+        _rpsRound(m);
+      }
+      return;
+    }
+    if (_inGame || _thinking) return;
+    if (now.difference(_gActed).inSeconds < 5) return;
+    final (Mood mood, Hand hand, String say) = switch (g) {
+      "Open_Palm" => (Mood.happy, Hand.wave, "Salom! 👋"),
+      "Thumb_Up" => (Mood.happy, Hand.thumb, "Rahmat! 😊"),
+      "Thumb_Down" => (Mood.sad, Hand.cover, "Yoqmadimi? 🥺"),
+      "Victory" => (Mood.happy, Hand.scissors, "✌️ Tinchlik!"),
+      "ILoveYou" => (Mood.love, Hand.hug, "Men ham sizni yaxshi ko'raman ❤️"),
+      "Pointing_Up" => (Mood.surprised, Hand.idea, "Ha, nima bor? ☝️"),
+      "Closed_Fist" => (Mood.surprised, Hand.fists, "Urishmaymiz-ku! 😅"),
+      _ => (Mood.neutral, Hand.none, ""),
+    };
+    if (say.isEmpty) return;
+    _gActed = now;
+    _asleep = false;
+    _setMood(mood, revertAfter: const Duration(seconds: 3), hand: hand);
+    // Jonli suhbatda gap ekranga chiqmaydi: Robo gapini buzmasin.
+    if (!_live) _speak(say, seconds: 3);
   }
 
   // Ochiq kameradan kadr olib, darhol Gemini'ga yuboradi (kutish yo'q).
@@ -1491,6 +1698,19 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _lookTarget = Offset.zero;
     switch (g) {
       case Game.rps:
+        // Kamera yoniq bo'lsa, qo'lingizni ko'rsatib o'ynaysiz.
+        if (kIsWeb && !_eyeOn && !_eyeStarting) {
+          _see();
+          _firstLook = true; // o'yinda kadrni tasvirlab o'tirmaydi
+        }
+        final r = games.start(g);
+        _gameSay(Reply(
+            kIsWeb
+                ? "${r.text} Qo'lingizni kameraga ko'rsating yoki tepadagi tugmani bosing."
+                : r.text,
+            r.mood,
+            hand: r.hand));
+        break;
       case Game.riddle:
       case Game.guess:
         _gameSay(games.start(g));
@@ -1688,6 +1908,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   // ---- teginish ----
   void _onTap() {
     _touched();
+    if (_live) {
+      webvoice.webLiveInterrupt(); // Robo gapini bo'ladi
+      return;
+    }
     if (_tapGame) return; // bu o'yinlarda teginish _onPointerDown da
     _startMotion();
     if (_asleep) {
@@ -1869,8 +2093,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                       ),
                       IconButton(
                         iconSize: 40,
-                        color: _listening ? Colors.redAccent : Colors.white38,
-                        icon: Icon(_listening ? Icons.mic : Icons.mic_none),
+                        color: (_listening || _live) ? Colors.redAccent : Colors.white38,
+                        icon: Icon((_listening || _live) ? Icons.mic : Icons.mic_none),
                         onPressed: _toggleListen,
                       ),
                     ],

@@ -13,6 +13,14 @@ Pirpiraydi va yon tomonlarga qaraydi.
 
 ![Ko'zlar](docs/eyes.png)
 
+## Sozlamalarni ko'chirish (eksport/import)
+
+Kalitlar faqat shu brauzerda saqlanadi. Boshqa brauzer yoki telefonda ochsangiz, ⚙ da
+**Eksport** bosing: sozlamalar (kalitlar, ovozlar, ism, eslab qolganlari, rekordlar) faylga
+(iPhone'da «Fayllarga saqlash») yoki nusxa olinadigan `ROBO1:...` kodga saqlanadi. Yangi
+brauzerda ⚙ → **Import** → faylni tanlang yoki kodni qo'ying. Faylda kalitlaringiz bor:
+uni hech kimga yubormang. Hech narsa serverga yuborilmaydi.
+
 ## Qo'llar
 
 Eilik ekranidagi kabi, Robo'ning qo'llari pastdan chiqib, kayfiyatiga mos ishora qiladi:

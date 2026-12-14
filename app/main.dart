@@ -136,6 +136,83 @@ class Memory {
     return true;
   }
 
+  // ---- eksport/import: hamma sozlama va xotira bitta kodga ----
+  static const backupPrefix = "ROBO1:";
+
+  Map<String, dynamic> toBackup() => {
+        "app": "robo",
+        "v": 1,
+        "geminiKey": geminiKey ?? "",
+        "claudeKey": claudeKey ?? "",
+        "aishaKey": aishaKey ?? "",
+        "elevenKey": elevenKey ?? "",
+        "elevenVoice": elevenVoice ?? "",
+        "liveVoice": liveVoice ?? "",
+        "azureKey": azureKey ?? "",
+        "azureRegion": azureRegion ?? "",
+        "name": name ?? "",
+        "visits": visits,
+        "facts": facts,
+        "history": history,
+        "bestReactMs": bestReactMs,
+        "bestLeftRight": bestLeftRight,
+      };
+
+  String backupCode() =>
+      backupPrefix + base64Url.encode(utf8.encode(jsonEncode(toBackup())));
+
+  // Kod (ROBO1:...) yoki JSON matnni o'qib, sozlamalarni tiklaydi.
+  // Noto'g'ri bo'lsa xato matnini qaytaradi, to'g'ri bo'lsa null.
+  String? restoreBackup(String raw) {
+    var t = raw.replaceAll(RegExp(r"\s"), "");
+    Map<String, dynamic> m;
+    try {
+      final i = t.indexOf(backupPrefix);
+      if (i >= 0) {
+        var b = t.substring(i + backupPrefix.length);
+        b = b.padRight((b.length + 3) ~/ 4 * 4, "=");
+        m = jsonDecode(utf8.decode(base64Url.decode(b))) as Map<String, dynamic>;
+      } else {
+        m = jsonDecode(raw.trim()) as Map<String, dynamic>;
+      }
+    } catch (_) {
+      return "Kod noto'g'ri yoki to'liq ko'chirilmagan.";
+    }
+    if (m["app"] != "robo") return "Bu Robo sozlamalari emas.";
+    // Bo'sh qiymat hozirgi kalitni o'chirib yubormasin.
+    String? str(String k) =>
+        m[k] is String && (m[k] as String).isNotEmpty ? m[k] as String : null;
+    int? num(String k) => m[k] is int ? m[k] as int : null;
+    geminiKey = str("geminiKey") ?? geminiKey;
+    claudeKey = str("claudeKey") ?? claudeKey;
+    aishaKey = str("aishaKey") ?? aishaKey;
+    elevenKey = str("elevenKey") ?? elevenKey;
+    elevenVoice = str("elevenVoice") ?? elevenVoice;
+    liveVoice = str("liveVoice") ?? liveVoice;
+    azureKey = str("azureKey") ?? azureKey;
+    azureRegion = str("azureRegion") ?? azureRegion;
+    final n = str("name");
+    if (n != null && n.isNotEmpty) name = n;
+    visits = max(visits, num("visits") ?? 0);
+    bestReactMs = num("bestReactMs") ?? bestReactMs;
+    bestLeftRight = max(bestLeftRight, num("bestLeftRight") ?? 0);
+    if (m["facts"] is List) {
+      for (final f in m["facts"] as List) {
+        if (f is String) addFact(f);
+      }
+    }
+    if (m["history"] is List && history.isEmpty) {
+      history = [
+        for (final h in (m["history"] as List).whereType<Map>())
+          {
+            "role": (h["role"] ?? "user").toString(),
+            "content": (h["content"] ?? "").toString(),
+          }
+      ].take(maxHistory).toList();
+    }
+    return null;
+  }
+
   Future<void> save() async {
     await _p.setString('geminiKey', geminiKey ?? '');
     await _p.setString('claudeKey', claudeKey ?? '');
@@ -1247,6 +1324,30 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
             labelStyle: const TextStyle(color: Colors.white54),
           ),
         );
+    // Maydonlardagi (hali saqlanmagan) qiymatlar xotiraga.
+    void readFields() {
+      mem.geminiKey = cg.text.trim();
+      mem.aishaKey = ca.text.trim();
+      mem.elevenKey = ce.text.trim();
+      mem.elevenVoice = cv.text.trim();
+      mem.liveVoice = cl.text.trim();
+      mem.claudeKey = c1.text.trim();
+      mem.azureKey = c2.text.trim();
+      mem.azureRegion = c3.text.trim();
+    }
+
+    // Import'dan keyin maydonlarni to'ldiradi.
+    void fillFields() {
+      cg.text = mem.geminiKey ?? "";
+      ca.text = mem.aishaKey ?? "";
+      ce.text = mem.elevenKey ?? "";
+      cv.text = mem.elevenVoice ?? "";
+      cl.text = mem.liveVoice ?? "";
+      c1.text = mem.claudeKey ?? "";
+      c2.text = mem.azureKey ?? "";
+      c3.text = mem.azureRegion ?? "";
+    }
+
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1265,6 +1366,31 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
               field(c1, "Claude kaliti (ixtiyoriy)", secret: true),
               field(c2, "Azure Speech kaliti (ixtiyoriy)", secret: true),
               field(c3, "Azure region (masalan: eastus)"),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.upload_file, size: 18),
+                      label: const Text("Eksport"),
+                      onPressed: () {
+                        readFields();
+                        _exportSettings(ctx);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.download, size: 18),
+                      label: const Text("Import"),
+                      onPressed: () async {
+                        if (await _importSettings(ctx)) fillFields();
+                      },
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -1277,21 +1403,172 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       ),
     );
     if (ok == true) {
-      mem.geminiKey = cg.text.trim();
-      mem.aishaKey = ca.text.trim();
-      mem.elevenKey = ce.text.trim();
-      mem.elevenVoice = cv.text.trim();
-      mem.liveVoice = cl.text.trim();
+      readFields();
       _liveBroken = false;
       _elevenFails = 0;
       _geminiVoiceFails = 0;
-      mem.claudeKey = c1.text.trim();
-      mem.azureKey = c2.text.trim();
-      mem.azureRegion = c3.text.trim();
       await mem.save();
       _setMood(Mood.happy, revertAfter: const Duration(seconds: 2));
       _speak(mem.hasBrain ? "Saqlandi! Endi aqlliman 🧠" : "Saqlandi");
     }
+  }
+
+  static const _backupWarning =
+      "⚠️ Bu faylda/kodda kalitlaringiz bor. Uni hech kimga yubormang, "
+      "chatga yoki internetga qo'ymang. Faqat o'zingiz yangi brauzerda "
+      "Import qilish uchun saqlang.";
+
+  // Eksport: fayl (iPhone'da "Fayllarga saqlash") yoki nusxa olinadigan kod.
+  Future<void> _exportSettings(BuildContext ctx) async {
+    final code = mem.backupCode();
+    final d = DateTime.now();
+    final fname =
+        "robo-sozlamalar-${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}.txt";
+    String? status;
+    await showDialog<void>(
+      context: ctx,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          backgroundColor: Colors.grey[900],
+          title: const Text("Eksport", style: TextStyle(color: Colors.white)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(_backupWarning,
+                    style: TextStyle(color: Colors.amberAccent, fontSize: 14)),
+                const SizedBox(height: 12),
+                Container(
+                  constraints: const BoxConstraints(maxHeight: 90),
+                  padding: const EdgeInsets.all(8),
+                  color: Colors.black38,
+                  child: SingleChildScrollView(
+                    child: SelectableText(code,
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 11)),
+                  ),
+                ),
+                if (status != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(status!,
+                        style: const TextStyle(color: Colors.greenAccent)),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            if (webvoice.webFiles)
+              TextButton(
+                onPressed: () => webvoice.webSaveFile(
+                  fname,
+                  code,
+                  (how) => set(() => status = how == "share"
+                      ? "Fayl tayyor. «Fayllarga saqlash»ni tanlang."
+                      : "Fayl yuklab olindi: $fname"),
+                  (e) => set(() => status =
+                      e == "bekor" ? "Bekor qilindi" : "Saqlab bo'lmadi: $e"),
+                ),
+                child: const Text("Faylga saqlash"),
+              ),
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: code));
+                set(() => status = "Kod nusxalandi. Xavfsiz joyga saqlang.");
+              },
+              child: const Text("Nusxa olish"),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text("Yopish"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Import: fayldan yoki qo'yilgan koddan. Tiklansa true.
+  Future<bool> _importSettings(BuildContext ctx) async {
+    final input = TextEditingController();
+    String? error;
+    final ok = await showDialog<bool>(
+      context: ctx,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) {
+          void apply(String text) {
+            final e = mem.restoreBackup(text);
+            if (e != null) {
+              set(() => error = e);
+            } else {
+              Navigator.pop(c, true);
+            }
+          }
+
+          return AlertDialog(
+            backgroundColor: Colors.grey[900],
+            title: const Text("Import", style: TextStyle(color: Colors.white)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    "Eksport qilingan faylni tanlang yoki kodni shu yerga qo'ying. "
+                    "Hozirgi kalitlar fayldagilar bilan almashadi.",
+                    style: TextStyle(color: Colors.white70, fontSize: 14),
+                  ),
+                  TextField(
+                    controller: input,
+                    maxLines: 3,
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    decoration: const InputDecoration(
+                      hintText: "ROBO1:...",
+                      hintStyle: TextStyle(color: Colors.white30),
+                    ),
+                  ),
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Text(error!,
+                          style: const TextStyle(color: Colors.redAccent)),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              if (webvoice.webFiles)
+                TextButton(
+                  onPressed: () => webvoice.webPickFile(
+                    apply,
+                    (e) => set(() => error = "Faylni ochib bo'lmadi: $e"),
+                  ),
+                  child: const Text("Fayldan ochish"),
+                ),
+              TextButton(
+                onPressed: () => apply(input.text),
+                child: const Text("Tiklash"),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text("Bekor"),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (ok == true) {
+      await mem.save();
+      _liveBroken = false;
+      _elevenFails = 0;
+      _geminiVoiceFails = 0;
+      _speak(mem.name != null ? "Tikladim! Salom, ${mem.name} 😊" : "Tikladim!");
+      _setMood(Mood.happy, revertAfter: const Duration(seconds: 2));
+      return true;
+    }
+    return false;
   }
 
   bool _motionStarted = false;

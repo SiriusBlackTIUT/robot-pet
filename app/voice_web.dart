@@ -273,3 +273,33 @@ void webHandsStop() {
     _handsStop();
   } catch (_) {}
 }
+
+// ---- sozlamalarni faylga saqlash / fayldan ochish ----
+@JS('robotSaveFile')
+external void _saveFile(
+    JSString name, JSString text, JSFunction onDone, JSFunction onError);
+
+@JS('robotPickFile')
+external void _pickFile(JSFunction onText, JSFunction onError);
+
+const bool webFiles = true;
+
+void webSaveFile(String name, String text, void Function(String how) onDone,
+    void Function(String error) onError) {
+  try {
+    _saveFile(name.toJS, text.toJS, ((JSString h) => onDone(h.toDart)).toJS,
+        ((JSString e) => onError(e.toDart)).toJS);
+  } catch (e) {
+    onError('$e');
+  }
+}
+
+void webPickFile(
+    void Function(String text) onText, void Function(String error) onError) {
+  try {
+    _pickFile(((JSString t) => onText(t.toDart)).toJS,
+        ((JSString e) => onError(e.toDart)).toJS);
+  } catch (e) {
+    onError('$e');
+  }
+}

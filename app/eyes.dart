@@ -114,14 +114,14 @@ class EyesPainter extends CustomPainter {
     final midPaint = Paint()..color = mid;
     final lightPaint = Paint()..color = light;
     // Nur: ko'zning hozirgi shakli atrofida ikki qatlam (keng yumshoq +
-    // yaqin yorqin), ekran yorug'lik chiqarayotgandek. Kayfiyatga qarab kuchayadi.
+    // yaqin, chetdagi xiralikka ulanadigan), ekran yorug'lik chiqarayotgandek. Kayfiyatga qarab kuchayadi.
     final g = pose.glow.clamp(0.0, 2.0);
     final glowWide = Paint()
       ..color = mid.withValues(alpha: (0.55 * g).clamp(0.0, 0.95))
-      ..maskFilter = MaskFilter.blur(BlurStyle.outer, base.width * (0.07 + 0.025 * g));
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, base.width * (0.07 + 0.025 * g));
     final glowNear = Paint()
-      ..color = light.withValues(alpha: (0.7 * g).clamp(0.0, 1.0))
-      ..maskFilter = MaskFilter.blur(BlurStyle.outer, base.width * 0.025);
+      ..color = mid.withValues(alpha: (0.32 * g).clamp(0.0, 0.7))
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, base.width * 0.045);
     final fill = Paint()..color = dark;
 
     // Bir oz miltillash (eski ekran kabi).
@@ -159,6 +159,13 @@ class EyesPainter extends CustomPainter {
 
       canvas.drawPath(eye, glowWide);
       canvas.drawPath(eye, glowNear);
+      // Ko'z alohida qatlamda chiziladi, keyin chetlari shaffof qilinadi:
+      // markaz to'liq, chegaraga qarab asta xiralashadi va nurga qo'shilib
+      // ketadi. Xiralik ko'zning hozirgi shaklini kuzatadi (yarim oy, yurak,
+      // pirpirash chizig'i). Ingichka shaklda (pirpirash) yumshoqlik kamroq,
+      // aks holda butunlay yo'qolib qoladi.
+      final soft = min(base.width * 0.075, b.shortestSide * 0.16);
+      canvas.saveLayer(b.inflate(4), Paint());
       canvas.save();
       canvas.clipPath(eye);
       canvas.drawPath(eye, fill);
@@ -182,6 +189,22 @@ class EyesPainter extends CustomPainter {
         canvas.drawPath(
             eye, Paint()..color = const Color(0xFF000000).withValues(alpha: 1 - flicker));
       }
+      if (soft > 0.5) {
+        // Chetdan ichkariga qadam-baqadam o'chiruvchi chiziqlar (dstOut):
+        // chegarada ~25% qoladi, `soft` dan ichkarida 100%. Har bir chiziq
+        // shakl chizig'i bo'ylab ketadi, shuning uchun har qanday shaklda ishlaydi.
+        const steps = 8;
+        final a = 1 - pow(0.25, 1 / steps).toDouble();
+        final cut = Paint()
+          ..style = PaintingStyle.stroke
+          ..blendMode = BlendMode.dstOut
+          ..color = const Color(0xFF000000).withValues(alpha: a);
+        for (var k = 1; k <= steps; k++) {
+          cut.strokeWidth = 2 * soft * k / steps;
+          canvas.drawPath(eye, cut);
+        }
+      }
+      canvas.restore();
     }
     // Qo'llar ko'zlardan keyin: "ko'zini yopish" ishlashi uchun.
     if (hands != null) paintHands(canvas, size, hands!, color);

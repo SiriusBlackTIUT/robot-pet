@@ -7,6 +7,7 @@
 // bo'lib kesiladi va h.k.).
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/rendering.dart';
 
@@ -159,21 +160,23 @@ class EyesPainter extends CustomPainter {
 
       canvas.drawPath(eye, glowWide);
       canvas.drawPath(eye, glowNear);
-      // Ko'z alohida qatlamda chiziladi, keyin chetlari shaffof qilinadi:
-      // markaz to'liq, chegaraga qarab asta xiralashadi va nurga qo'shilib
-      // ketadi. Xiralik ko'zning hozirgi shaklini kuzatadi (yarim oy, yurak,
-      // pirpirash chizig'i). Ingichka shaklda (pirpirash) yumshoqlik kamroq,
-      // aks holda butunlay yo'qolib qoladi.
-      final soft = min(base.width * 0.075, b.shortestSide * 0.16);
-      canvas.saveLayer(b.inflate(4), Paint());
+      // Ko'z alohida qatlamda chiziladi, kesish (clip) yo'q: chiziqlar shakldan
+      // kengroq chiziladi, keyin shaklning xiralashtirilgan nusxasi niqob
+      // (dstIn) sifatida qo'yiladi. Niqob avval `soft*0.9` ga ichkariga
+      // qisqartiriladi, so'ng xiralanadi: markaz to'liq, chegarada deyarli 0,
+      // ya'ni ko'zda umuman aniq chiziq qolmaydi. Xiralik ko'zning hozirgi
+      // shaklini kuzatadi (yarim oy, yurak, pirpirash chizig'i).
+      final soft = min(base.width * 0.09, b.shortestSide * 0.16);
+      final area = b.inflate(soft * 3 + 4);
+      canvas.saveLayer(area, Paint());
       canvas.save();
-      canvas.clipPath(eye);
-      canvas.drawPath(eye, fill);
+      canvas.clipRect(b.inflate(soft + 2));
+      canvas.drawRect(area, fill);
       // To'lqinsimon gorizontal chiziqlar: har bir chiziq o'rtasi och,
       // chetlari o'rtacha rang. Chiziqlar asta pastga oqadi va to'lqinlanadi.
       canvas.translate(center.dx, center.dy);
       canvas.rotate(angle * 0.6);
-      final r = max(b.width, b.height) * 0.6 + period;
+      final r = max(b.width, b.height) * 0.6 + period + soft * 2;
       final drift = (time * period * 0.55) % period;
       final step = max(1.5, period * 0.22);
       double wave(double x, double y) =>
@@ -186,24 +189,26 @@ class EyesPainter extends CustomPainter {
       }
       canvas.restore();
       if (flicker < 1) {
-        canvas.drawPath(
-            eye, Paint()..color = const Color(0xFF000000).withValues(alpha: 1 - flicker));
+        canvas.drawRect(
+            area, Paint()..color = const Color(0xFF000000).withValues(alpha: 1 - flicker));
       }
+      // Niqob: shakl, ichkariga qisqartirilgan, keyin xiralangan.
+      final sigma = max(0.6, soft * 0.55);
+      canvas.saveLayer(
+          area,
+          Paint()
+            ..blendMode = BlendMode.dstIn
+            ..imageFilter = ImageFilter.blur(sigmaX: sigma, sigmaY: sigma));
+      canvas.drawPath(eye, Paint()..color = const Color(0xFFFFFFFF));
       if (soft > 0.5) {
-        // Chetdan ichkariga qadam-baqadam o'chiruvchi chiziqlar (dstOut):
-        // chegarada ~25% qoladi, `soft` dan ichkarida 100%. Har bir chiziq
-        // shakl chizig'i bo'ylab ketadi, shuning uchun har qanday shaklda ishlaydi.
-        const steps = 8;
-        final a = 1 - pow(0.25, 1 / steps).toDouble();
-        final cut = Paint()
-          ..style = PaintingStyle.stroke
-          ..blendMode = BlendMode.dstOut
-          ..color = const Color(0xFF000000).withValues(alpha: a);
-        for (var k = 1; k <= steps; k++) {
-          cut.strokeWidth = 2 * soft * k / steps;
-          canvas.drawPath(eye, cut);
-        }
+        canvas.drawPath(
+            eye,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = soft * 1.8
+              ..blendMode = BlendMode.clear);
       }
+      canvas.restore();
       canvas.restore();
     }
     // Qo'llar ko'zlardan keyin: "ko'zini yopish" ishlashi uchun.

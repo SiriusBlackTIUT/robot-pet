@@ -13,6 +13,33 @@ Pirpiraydi va yon tomonlarga qaraydi.
 
 ![Ko'zlar](docs/eyes.png)
 
+## Jonli xulq
+
+- **Sizga qaraydi:** 📷 yoniq bo'lsa, ko'zlar yuzingizga silliq ergashadi (titramaydi), ba'zan
+  bir lahza chetga qarab yana sizga qaytadi, yaqin kelsangiz biroz kattalashadi. Yuz bo'lmasa,
+  o'zicha atrofga qaraydi. Kamera yoniq qolgan bo'lsa, keyingi safar birinchi teginishda o'zi yonadi.
+- **Silash:** barmoq bilan oldinga-orqaga silasangiz, ko'zlari quvonchdan qisiladi; 2-3 soniya
+  silasangiz yurak bo'ladi va "mirillaydi" (Android'da yengil titraydi).
+- **Chertish:** tez chertsangiz jahli chiqadi, ko'zlari chertilgan tomonga uchib qaytadi.
+  10 soniyada 3 marta chertsangiz arazlaydi: teskari qaraydi, teginsangiz "Hmf!", silasangiz kechiradi.
+- **Silkitish:** bir turtki: cho'chiydi. Ketma-ket silkitsangiz boshi aylanadi: ko'zlar
+  qarama-qarshi aylanadi, keyin biroz garang yuradi. iPhone'da birinchi teginishda ruxsat so'raladi.
+- **Kun tartibi:** kunduzi 40 soniya gaplashmasangiz zerikadi (xo'rsinadi, esnaydi, atrofga qaraydi,
+  xirgoyi qiladi; siz qarab tursangiz, gapga chaqiradi), 2,5 daqiqadan keyin mizg'iydi.
+  Kechasi (22:00-06:00) 25 soniyada uxlaydi, "z Z z" chiqadi va nafas oladi; yuzingizni ko'rib
+  uyg'onmaydi, faqat teginish, ovoz yoki silkitish uyg'otadi (keyin noliydi va yana uxlaydi).
+  Ertalab (05:00-12:00) sizni birinchi ko'rganda yoki teginganingizda kerishib, "Xayrli tong!" deydi
+  (kuniga bir marta).
+
+## Telefonga o'rnatish
+
+⚙ → **Telefonga ilova qilib o'rnatish**. Android Chrome o'zi so'raydi; iPhone'da Safari →
+Ulashish ⬆️ → «Bosh ekranga». Robo o'z belgisi bilan, brauzer panelisiz butun ekranda ochiladi.
+iPhone'da bosh ekrandagi ilova Safari'dagi kalitlarni ko'rmaydi: Safari'da ⚙ → Eksport,
+ilovada ⚙ → Import qiling. Fayllar: `app/web/` (manifest, ikonkalar, index.html).
+
+![Ikonka](app/web/icons/Icon-192.png)
+
 ## Sozlamalarni ko'chirish (eksport/import)
 
 Kalitlar faqat shu brauzerda saqlanadi. Boshqa brauzer yoki telefonda ochsangiz, ⚙ da

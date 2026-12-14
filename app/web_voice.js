@@ -552,21 +552,29 @@
   window.addEventListener('pagehide', function () { window.robotEyeStop(); });
 })();
 
-// Datchik: silkitishni sezadi (iPhone'da ruxsat so'raydi).
+// Datchik: silkitishni sezadi (iPhone'da ruxsat so'raydi). Har bir kuchli
+// turtki onShake(kuch) bo'lib keladi; Dart tomoni ketma-ket turtkilarni sanab,
+// "boshi aylandi"ni ajratadi.
 (function () {
   var started = false;
-  var lastShake = 0;
+  var lastJolt = 0;
   function begin(onShake) {
     if (started) return;
     started = true;
     window.addEventListener('devicemotion', function (e) {
-      var a = e.accelerationIncludingGravity;
-      if (!a) return;
-      var m = Math.sqrt((a.x || 0) * (a.x || 0) + (a.y || 0) * (a.y || 0) + (a.z || 0) * (a.z || 0));
+      var a = e.acceleration, d = 0;
+      if (a && a.x != null) {
+        d = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+      } else {
+        a = e.accelerationIncludingGravity;
+        if (!a) return;
+        var m = Math.sqrt((a.x || 0) * (a.x || 0) + (a.y || 0) * (a.y || 0) + (a.z || 0) * (a.z || 0));
+        d = Math.abs(m - 9.8);
+      }
       var now = Date.now();
-      if (Math.abs(m - 9.8) > 18 && now - lastShake > 2000) {
-        lastShake = now;
-        onShake();
+      if (d > 13 && now - lastJolt > 220) {
+        lastJolt = now;
+        onShake(d);
       }
     });
   }
@@ -581,6 +589,44 @@
         begin(onShake);
       }
     } catch (e) { onError(String(e)); }
+  };
+  // Titrash (faqat Android; iPhone Safari'da yo'q, jim o'tadi).
+  window.robotVibrate = function (ms) {
+    try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {}
+  };
+})();
+
+// Telefonga ilova kabi o'rnatish (PWA). Android Chrome "o'rnatish" oynasini
+// beradi; iPhone'da faqat Safari → Ulashish → "Bosh ekranga" orqali.
+(function () {
+  var deferred = null;
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    deferred = e;
+  });
+  window.addEventListener('appinstalled', function () { deferred = null; });
+  window.robotStandalone = function () {
+    try {
+      return !!(window.navigator.standalone ||
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches);
+    } catch (e) { return false; }
+  };
+  window.robotIsIOS = function () {
+    var u = navigator.userAgent || '';
+    return /iPhone|iPad|iPod/.test(u) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  };
+  window.robotCanInstall = function () { return !!deferred; };
+  window.robotInstall = function (onDone) {
+    if (!deferred) { onDone('none'); return; }
+    var d = deferred;
+    deferred = null;
+    try {
+      d.prompt();
+      d.userChoice.then(function (c) { onDone(c && c.outcome ? c.outcome : 'unknown'); })
+        .catch(function (e) { onDone('error'); });
+    } catch (e) { onDone('error'); }
   };
 })();
 

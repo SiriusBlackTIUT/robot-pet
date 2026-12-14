@@ -21,6 +21,9 @@ const petName = "Robo";
 // Sayt qaysi versiyada ekanini ko'rish uchun (CI commit kodini beradi).
 const buildId = String.fromEnvironment("BUILD", defaultValue: "dev");
 
+// Hozirgi vaqt. Testlarda soxta soat (masalan, tun) qo'yish uchun almashtiriladi.
+DateTime Function() clockNow = DateTime.now;
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setPreferredOrientations([
@@ -88,6 +91,9 @@ class Memory {
   String? azureRegion;
   int bestReactMs = 0; // chaqqonlik rekordi (ms, 0 = hali yo'q)
   int bestLeftRight = 0; // chap-o'ng rekordi
+  // Kamera oxirgi marta yoniq qolgan bo'lsa, birinchi teginishda o'zi yonadi.
+  bool eyeAuto = false;
+  String? morningDay; // ertalab "Xayrli tong" aytilgan kun (yyyy-mm-dd)
 
   bool get hasBrain =>
       (geminiKey?.isNotEmpty ?? false) || (claudeKey?.isNotEmpty ?? false);
@@ -109,6 +115,8 @@ class Memory {
     facts = _p.getStringList('facts') ?? [];
     bestReactMs = _p.getInt('bestReactMs') ?? 0;
     bestLeftRight = _p.getInt('bestLeftRight') ?? 0;
+    eyeAuto = _p.getBool('eyeAuto') ?? false;
+    morningDay = _p.getString('morningDay');
     try {
       final h = jsonDecode(_p.getString('history') ?? '[]') as List;
       history = [
@@ -230,6 +238,8 @@ class Memory {
     await _p.setStringList('facts', facts);
     await _p.setInt('bestReactMs', bestReactMs);
     await _p.setInt('bestLeftRight', bestLeftRight);
+    await _p.setBool('eyeAuto', eyeAuto);
+    if (morningDay != null) await _p.setString('morningDay', morningDay!);
     await _p.setString('history', jsonEncode(history));
   }
 }
@@ -374,7 +384,7 @@ class Brain {
         "Sen $petName: telefon ekranida yashaydigan kichkina, quvnoq, qiziquvchan robot-uy hayvonisan. "
         "Faqat o'zbek tilida, lotin yozuvida gapir. Kichkina robotlardek gapir: odatda 1-3 so'z, ko'pi bilan bitta qisqa gap, "
         "emoji va markdown ishlatma. Do'stona bo'l, kerak bo'lsa hazil qil. $who $facts "
-        "Hozirgi vaqt: ${DateTime.now()}. "
+        "Hozirgi vaqt: ${clockNow()}. "
         "Javobni FAQAT JSON ko'rinishida ber: "
         "{\"mood\":\"happy|sad|angry|sleepy|surprised|love|neutral\",\"text\":\"...\",\"remember\":[]}. "
         "\"remember\" ga foydalanuvchi aytgan, keyin ham kerak bo'ladigan YANGI narsalarni yoz: "
@@ -637,12 +647,12 @@ class Brain {
       return const Reply("Arzimaydi!", Mood.happy);
     }
     if (_has(t, ["soat nech", "vaqt nech", "soat necha"])) {
-      final n = DateTime.now();
+      final n = clockNow();
       final mm = n.minute.toString().padLeft(2, '0');
       return Reply("Hozir soat ${n.hour}:$mm.", Mood.neutral);
     }
     if (_has(t, ["bugun nima", "bugun qaysi", "sana", "bugun necha"])) {
-      final n = DateTime.now();
+      final n = clockNow();
       return Reply(
           "Bugun ${n.day}-${_months[n.month - 1]}, ${_days[n.weekday - 1]}.",
           Mood.neutral);
@@ -698,13 +708,31 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   double _blinkDir = 0;
   Offset _look = Offset.zero;
   Offset _lookTarget = Offset.zero;
+  // Ko'z harakati prujina kabi: tezligi bor, nishonga silliq yetib boradi.
+  Offset _lookVel = Offset.zero;
+  double _lookOmega = 7; // qattiqlik: yuz/barmoqqa tez, o'zicha sayrda sekin
+  Offset _saccade = Offset.zero; // kuzatayotganda mayda tabiiy siljishlar
+  Offset _faceT = Offset.zero; // silliqlangan yuz joyi
+  double _faceSize = 0;
+  double _focus = 1; // yuz yaqin kelsa ko'zlar biroz kattalashadi
+  DateTime _glanceUntil = DateTime(2000); // shu vaqtgacha yuzga qaramaydi
+  // Bosh aylanishi (telefon silkitilsa).
+  double _dizzy = 0;
+  DateTime _dizzyUntil = DateTime(2000);
+  Timer? _dizzyTimer;
+  final List<DateTime> _jolts = [];
+  DateTime _joltSaid = DateTime(2000);
   EyePose _pose = const EyePose(); // ko'z shakli, kayfiyatga silliq o'tadi
   double _clock = 0; // ko'zdagi chiziqlar harakati uchun
   Color? _tint; // o'yinda ko'z rangini majburlash (masalan, yashil "bos!")
   String? _say;
   Size _size = const Size(800, 400);
 
-  DateTime _lastTouch = DateTime.now();
+  DateTime _lastTouch = clockNow(); // har qanday faollik (yuz ham): uyqu uchun
+  DateTime _lastPlay = clockNow(); // siz bilan muloqot: zerikish uchun
+  DateTime _nextBored = clockNow();
+  int _lastBored = -1;
+  bool _nightYawned = false;
   final List<DateTime> _taps = [];
 
   Timer? _blinkTimer, _lookTimer, _idleTimer, _sayTimer, _moodTimer;
@@ -729,7 +757,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
 
   Future<void> _boot() async {
     await mem.load();
-    final now = DateTime.now();
+    final now = clockNow();
     final first = mem.visits == 0;
     final gapDays =
         mem.lastVisit == null ? 0 : now.difference(mem.lastVisit!).inDays;
@@ -746,12 +774,26 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
           ? "Xayrli tong"
           : (h < 18 ? "Assalomu alaykum" : "Xayrli kech");
       text = mem.name == null ? "$base!" : "$base, ${mem.name}!";
+      if (h >= 5 && h < 12) {
+        // Ilova ertalab ochildi: shu salom ertalabki salom hisoblanadi.
+        text = text.replaceFirst("!", "! ☀️");
+        mem.morningDay = _dayKey(now);
+        await mem.save();
+      }
       if (gapDays >= 2) text += "\n$gapDays kun ko'rmadim, sog'indim! 🥹";
+      if (_night) text += "\nKech bo'ldi, uyqum kelyapti 🥱";
+    }
+    // iPhone'da bosh ekrandagi ilova Safari bilan xotirani bo'lishmaydi:
+    // kalitlar bu yerda yo'q bo'lsa, qanday ko'chirishni aytadi.
+    var secs = 5;
+    if (webvoice.webStandalone && webvoice.webIsIOS && !mem.hasBrain) {
+      text += "\n⚙ → Import: Safari'dagi kalitlarni shu yerga ko'chiring";
+      secs = 9;
     }
     if (!mounted) return;
     _setMood(Mood.happy,
         revertAfter: const Duration(seconds: 3), hand: Hand.wave);
-    _speak(text, seconds: 5);
+    _speak(text, seconds: secs);
     await _initVoice();
   }
 
@@ -1065,7 +1107,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     webvoice.webEyeStop();
     for (final t in [
       _blinkTimer, _lookTimer, _idleTimer, _sayTimer, _moodTimer,
-      _gameTimer, _gameTimeout,
+      _gameTimer, _gameTimeout, _dizzyTimer,
     ]) {
       t?.cancel();
     }
@@ -1085,8 +1127,17 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
         _blinkDir = 0;
       }
     }
-    final k = 1 - pow(0.001, dt).toDouble();
-    _look = Offset.lerp(_look, _lookTarget, k)!;
+    // Kritik so'ndirilgan prujina: tez, lekin silkinmasdan nishonga yetadi.
+    final w = _lookOmega;
+    final acc = (_lookTarget + _saccade - _look) * (w * w) - _lookVel * (2 * w);
+    _lookVel += acc * dt;
+    _look += _lookVel * dt;
+    final dz = clockNow().isBefore(_dizzyUntil) ? 1.0 : 0.0;
+    _dizzy += (dz - _dizzy) * (1 - pow(0.03, dt).toDouble());
+    final f = (_eyeOn && _facePresent)
+        ? 1 + ((_faceSize - 0.22) * 0.5).clamp(0.0, 0.12)
+        : 1.0;
+    _focus += (f - _focus) * (1 - pow(0.05, dt).toDouble());
     _clock += dt;
     _pose = EyePose.lerp(
         _pose, poseForMood(_mood), 1 - pow(0.00005, dt).toDouble());
@@ -1101,14 +1152,36 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     });
   }
 
+  // Kamera yuzni (yoki harakatni) yaqinda ko'rdimi.
+  bool get _tracking =>
+      _eyeOn &&
+      clockNow()
+              .difference(_faceSeen.isAfter(_motionSeen) ? _faceSeen : _motionSeen)
+              .inMilliseconds <
+          1500;
+
   void _scheduleLook() {
-    _lookTimer = Timer(Duration(milliseconds: 1200 + _rng.nextInt(2800)), () {
-      final tracking = _eyeOn &&
-          DateTime.now()
-                  .difference(_faceSeen.isAfter(_motionSeen) ? _faceSeen : _motionSeen)
-                  .inMilliseconds <
-              1500;
-      if (!_asleep && !_listening && !_inGame && !tracking) {
+    _lookTimer = Timer(Duration(milliseconds: 900 + _rng.nextInt(2600)), () {
+      final now = clockNow();
+      if (_asleep || _listening || _inGame || _petting ||
+          now.isBefore(_dizzyUntil) || now.isBefore(_glanceUntil)) {
+        _saccade = Offset.zero;
+      } else if (_tracking) {
+        if (_facePresent && _rng.nextDouble() < 0.12) {
+          // Ba'zan bir lahza chetga qarab, yana sizga qaytadi.
+          _glanceUntil = now.add(Duration(milliseconds: 450 + _rng.nextInt(450)));
+          _lookOmega = 14;
+          _saccade = Offset.zero;
+          _lookTarget = Offset(
+              _rng.nextBool() ? -0.9 : 0.9, (_rng.nextDouble() - 0.5) * 0.6);
+        } else {
+          _saccade = Offset((_rng.nextDouble() - 0.5) * 0.08,
+              (_rng.nextDouble() - 0.5) * 0.06);
+        }
+      } else {
+        // Hech kim yo'q: o'zicha atrofga sekin qaraydi.
+        _saccade = Offset.zero;
+        _lookOmega = 6;
         _lookTarget = Offset(
           _rng.nextDouble() * 2 - 1,
           (_rng.nextDouble() * 2 - 1) * 0.6,
@@ -1118,18 +1191,121 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     });
   }
 
+  // ---- o'z hayoti: zerikish, uyqu, ertalab ----
+  // Kechasi (22:00-06:00) tez uxlaydi va yuzni ko'rib uyg'onmaydi: faqat
+  // teginish, ovoz yoki silkitish uyg'otadi. Kunduzi uzoq jim tursangiz
+  // zerikadi, keyin mizg'iydi. Ertalab birinchi ko'rganda quvonadi.
+  bool get _night {
+    final h = clockNow().hour;
+    return h >= 22 || h < 6;
+  }
+
   void _checkIdle() {
     _checkFace();
-    if (_listening || _inGame) return;
-    final idle = DateTime.now().difference(_lastTouch).inSeconds;
-    if (idle > 60 && !_asleep) {
-      _asleep = true;
-      _setMood(Mood.sleepy);
-      _speak("Zzz...");
-    } else if (idle > 30 && !_asleep && _mood != Mood.sleepy) {
-      _setMood(Mood.sleepy);
-      _speak("Zerikdim...");
+    if (_listening || _inGame || _live || _thinking || _petting) return;
+    if (_asleep) return;
+    final now = clockNow();
+    final idle = now.difference(_lastTouch).inSeconds;
+    final quiet = now.difference(_lastPlay).inSeconds;
+    if (_night ? idle > 25 : idle > 150) {
+      _fallAsleep();
+      return;
     }
+    if (_night) {
+      if (idle > 10 && !_nightYawned) {
+        _nightYawned = true;
+        _setMood(Mood.sleepy, hand: Hand.yawn, handSeconds: 1.8);
+        _speak("Uyqum kelyapti... 🥱", seconds: 3);
+      }
+      return;
+    }
+    if (quiet > 40 && now.isAfter(_nextBored)) {
+      _nextBored = now.add(Duration(seconds: 20 + _rng.nextInt(20)));
+      _bored();
+    }
+  }
+
+  void _fallAsleep() {
+    _asleep = true;
+    _saccade = Offset.zero;
+    _setMood(Mood.sleepy, hand: Hand.yawn, handSeconds: 1.8);
+    _speak(_night ? "Yaxshi tun... 😴" : "Biroz mizg'ib olay... 😴", seconds: 3);
+  }
+
+  // Zerikkanda: kimdir qarab tursa, gapga chaqiradi; hech kim bo'lmasa,
+  // o'zini ovutadi (xo'rsinadi, esnaydi, atrofga qaraydi, xirgoyi qiladi).
+  void _bored() {
+    final watched = _eyeOn && _facePresent;
+    final name = mem.name;
+    final acts = watched ? const [0, 1, 2] : const [3, 4, 5, 6, 7];
+    var a = acts[_rng.nextInt(acts.length)];
+    if (a == _lastBored) a = acts[(acts.indexOf(a) + 1) % acts.length];
+    _lastBored = a;
+    switch (a) {
+      case 0:
+        _setMood(Mood.happy, revertAfter: const Duration(seconds: 3), hand: Hand.ask);
+        _speak(name == null ? "Nega jimsiz? Gaplashamizmi? 🙂" : "$name, gaplashamizmi? 🙂",
+            seconds: 3);
+      case 1:
+        _setMood(Mood.happy, revertAfter: const Duration(seconds: 3), hand: Hand.ask);
+        _speak("O'ynaymizmi? 🎮 ni bosing!", seconds: 3);
+      case 2:
+        _setMood(Mood.surprised, revertAfter: const Duration(seconds: 2), hand: Hand.wave);
+        _speak("Hoy! Men shu yerdaman 👋", seconds: 3);
+      case 3:
+        _setMood(Mood.sad, revertAfter: const Duration(seconds: 3), hand: Hand.none);
+        _speak("Ehh... zerikdim 😮‍💨", seconds: 3);
+      case 4:
+        _setMood(Mood.sleepy,
+            revertAfter: const Duration(milliseconds: 2500), hand: Hand.yawn, handSeconds: 1.8);
+        _speak("Haaa-uhh... 🥱", seconds: 2);
+      case 5:
+        final now = clockNow();
+        _glanceUntil = now.add(const Duration(milliseconds: 2800));
+        _lookOmega = 5;
+        _lookTarget = const Offset(-1, -0.2);
+        Timer(const Duration(milliseconds: 1300), () {
+          if (mounted && !_asleep) _lookTarget = const Offset(1, -0.2);
+        });
+        _setMood(Mood.surprised, revertAfter: const Duration(seconds: 3), hand: Hand.none);
+        _speak(name == null ? "Kim bor? 👀" : "$name, qayerdasiz? 👀", seconds: 3);
+      case 6:
+        _glanceUntil = clockNow().add(const Duration(seconds: 3));
+        _lookOmega = 5;
+        _lookTarget = const Offset(0, -0.8);
+        _setMood(Mood.happy,
+            revertAfter: const Duration(seconds: 4), hand: Hand.jazz, handSeconds: 3);
+        _speak("🎵 La-la-laa... 🎶", seconds: 4);
+      default:
+        _setMood(Mood.neutral, hand: Hand.think, handSeconds: 2.5);
+        _speak("Hmm... nima qilsam ekan? 🤔", seconds: 3);
+    }
+  }
+
+  String _dayKey(DateTime d) =>
+      "${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}";
+
+  // Ertalab (05-12) birinchi ko'rishda: kerishadi, keyin xursand salomlashadi.
+  // Kuniga bir marta. Salom bergan bo'lsa true.
+  bool _maybeMorning({bool aloud = false}) {
+    final now = clockNow();
+    if (now.hour < 5 || now.hour >= 12) return false;
+    final day = _dayKey(now);
+    if (mem.morningDay == day) return false;
+    mem.morningDay = day;
+    mem.save();
+    _asleep = false;
+    final hi = mem.name == null ? "Xayrli tong! ☀️" : "Xayrli tong, ${mem.name}! ☀️";
+    _setMood(Mood.sleepy, hand: Hand.yawn, handSeconds: 1.2);
+    _speak("Haaa-uhh... 🥱", seconds: 2);
+    Timer(const Duration(milliseconds: 1300), () {
+      if (!mounted) return;
+      _setMood(Mood.happy,
+          revertAfter: const Duration(seconds: 4), hand: Hand.cheer, handSeconds: 2.5);
+      _speak("$hi\nYaxshi uxladingizmi?", seconds: 5);
+      if (aloud) _speakAloud(_plain("$hi Yaxshi uxladingizmi?"));
+    });
+    return true;
   }
 
   // hand berilmasa, kayfiyatga mos qo'l harakati o'ynaydi (hands.dart).
@@ -1167,7 +1343,11 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     });
   }
 
-  void _touched() => _lastTouch = DateTime.now();
+  void _touched() {
+    _lastTouch = clockNow();
+    _lastPlay = _lastTouch;
+    _nightYawned = false;
+  }
 
   // ---- ovoz bilan suhbat ----
   Future<void> _toggleListen() async {
@@ -1391,6 +1571,17 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                   ),
                 ],
               ),
+              if (kIsWeb && !webvoice.webStandalone) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.install_mobile, size: 18),
+                    label: const Text("Telefonga ilova qilib o'rnatish"),
+                    onPressed: () => _installApp(ctx),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -1413,6 +1604,46 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
   }
 
+  // Bosh ekranga o'rnatish: Android Chrome o'z oynasini ochadi, iPhone'da
+  // (va oyna bo'lmasa) qadamlarni ko'rsatadi.
+  Future<void> _installApp(BuildContext ctx) async {
+    if (webvoice.webCanInstall) {
+      webvoice.webInstall((o) {
+        if (!mounted) return;
+        if (o == 'accepted') {
+          _setMood(Mood.happy, revertAfter: const Duration(seconds: 3), hand: Hand.cheer);
+          _speak("O'rnatildi! Endi bosh ekrandan oching 🤖", seconds: 4);
+        }
+      });
+      return;
+    }
+    final ios = webvoice.webIsIOS;
+    await showDialog<void>(
+      context: ctx,
+      builder: (c) => AlertDialog(
+        backgroundColor: Colors.grey[900],
+        title: const Text("Telefonga o'rnatish", style: TextStyle(color: Colors.white)),
+        content: Text(
+          ios
+              ? "1. Shu sahifani Safari'da oching.\n"
+                  "2. Pastdagi Ulashish ⬆️ tugmasini bosing.\n"
+                  "3. «Bosh ekranga» (Add to Home Screen) ni tanlang.\n\n"
+                  "Muhim: iPhone o'rnatilgan ilovaga Safari'dagi kalitlarni bermaydi. "
+                  "Avval shu yerda ⚙ → Eksport qilib oling, keyin ilovada ⚙ → Import."
+              : "Brauzer menyusini (⋮) oching va «Ilovani o'rnatish» yoki "
+                  "«Bosh ekranga qo'shish» ni tanlang. Chrome'da sozlamalar o'zi o'tadi.",
+          style: const TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text("Tushunarli"),
+          ),
+        ],
+      ),
+    );
+  }
+
   static const _backupWarning =
       "⚠️ Bu faylda/kodda kalitlaringiz bor. Uni hech kimga yubormang, "
       "chatga yoki internetga qo'ymang. Faqat o'zingiz yangi brauzerda "
@@ -1421,7 +1652,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   // Eksport: fayl (iPhone'da "Fayllarga saqlash") yoki nusxa olinadigan kod.
   Future<void> _exportSettings(BuildContext ctx) async {
     final code = mem.backupCode();
-    final d = DateTime.now();
+    final d = clockNow();
     final fname =
         "robo-sozlamalar-${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}.txt";
     String? status;
@@ -1579,12 +1810,39 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     webvoice.webMotionStart(_onShake, (e) => _motionStarted = false);
   }
 
-  void _onShake() {
-    if (!mounted) return;
+  // Bitta turtki: cho'chiydi. Ketma-ket silkitish (1,5 s da 3 ta turtki):
+  // boshi aylanadi, ko'zlari aylanib ketadi, keyin biroz "garang" yuradi.
+  void _onShake(double strength) {
+    if (!mounted || _inGame) return;
+    final now = clockNow();
     _touched();
-    _asleep = false;
-    _setMood(Mood.surprised, revertAfter: const Duration(seconds: 3));
-    _speak("Voy-voy, boshim aylanyapti! 😵", seconds: 3);
+    _jolts.removeWhere((t) => now.difference(t).inMilliseconds > 1500);
+    _jolts.add(now);
+    if (_jolts.length >= 3 || strength > 30) {
+      final already = now.isBefore(_dizzyUntil);
+      _dizzyUntil = now.add(const Duration(milliseconds: 2800));
+      _asleep = false;
+      if (!already) {
+        webvoice.webVibrate([40, 60, 40, 60, 40]);
+        _setMood(Mood.surprised, hand: Hand.none);
+        const lines = ["Voy-voy-voy! 😵‍💫", "Boshim aylanyapti! 😵", "To'xtating! 🌀"];
+        _speak(lines[_rng.nextInt(lines.length)], seconds: 3);
+      }
+      _dizzyTimer?.cancel();
+      _dizzyTimer = Timer(const Duration(milliseconds: 2900), _afterDizzy);
+    } else if (!now.isBefore(_dizzyUntil) &&
+        now.difference(_joltSaid).inSeconds > 3) {
+      _joltSaid = now;
+      _asleep = false;
+      _setMood(Mood.surprised, revertAfter: const Duration(milliseconds: 1500));
+      _speak("Voy! 😮", seconds: 2);
+    }
+  }
+
+  void _afterDizzy() {
+    if (!mounted || clockNow().isBefore(_dizzyUntil)) return;
+    _setMood(Mood.sad, revertAfter: const Duration(seconds: 3), hand: Hand.cover);
+    _speak("Uhh... hali ham boshim aylanyapti 🥴", seconds: 3);
   }
 
   // ---- jonli ko'z ----
@@ -1612,22 +1870,31 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     return f.isEmpty ? null : f;
   }
 
-  Future<void> _see() async {
+  // auto: oxirgi safar kamera yoniq qolgan edi, birinchi teginishda o'zi yonadi
+  // (Gemini'ga birinchi qarash yuborilmaydi).
+  Future<void> _see({bool auto = false}) async {
     _touched();
-    _asleep = false;
+    if (!auto) _asleep = false;
     _startMotion();
     if (!kIsWeb) {
       _speak("Kamera hozircha faqat web versiyada ishlaydi.");
       return;
     }
     if (_eyeOn || _eyeStarting) {
+      if (auto) return;
       _eyeOff();
       return;
     }
     _eyeStarting = true;
-    _firstLook = false;
-    _setMood(Mood.surprised, hand: Hand.think, handSeconds: 0);
-    _speak("👀 Ko'zimni ochyapman...", seconds: 10);
+    _firstLook = auto;
+    if (!mem.eyeAuto) {
+      mem.eyeAuto = true;
+      mem.save();
+    }
+    if (!auto) {
+      _setMood(Mood.surprised, hand: Hand.think, handSeconds: 0);
+      _speak("👀 Ko'zimni ochyapman...", seconds: 10);
+    }
     webvoice.webEyeStart("user", _onFace, _onEyeReady, (e) {
       if (!mounted) return;
       final wasOn = _eyeOn || _eyeStarting;
@@ -1636,6 +1903,9 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       _eyeOn = false;
       _eyeStarting = false;
       _facePresent = false;
+      // Ruxsat berilmagan bo'lsa, keyingi safar o'zi yoqmaydi.
+      mem.eyeAuto = false;
+      mem.save();
       setState(() {});
       if (!wasOn) return;
       _setMood(Mood.sad, revertAfter: const Duration(seconds: 3));
@@ -1654,6 +1924,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _lookTarget = Offset.zero;
     setState(() {});
     if (!quiet) {
+      mem.eyeAuto = false;
+      mem.save();
       _setMood(Mood.sleepy, revertAfter: const Duration(seconds: 2));
       _speak("Ko'zimni yumdim 🙈", seconds: 2);
     }
@@ -1703,7 +1975,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       _gCount = 1;
     }
     if (_gCount != 3) return; // ~0,5 s bir xil ishora: tasodif emas
-    final now = DateTime.now();
+    final now = clockNow();
     _touched();
     if (games.active == Game.rps) {
       const map = {"Closed_Fist": 0, "Victory": 1, "Open_Palm": 2};
@@ -1760,12 +2032,20 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   // Har ~0.1 soniyada: yuz (yoki harakat) qayerda ekanini oladi.
   void _onFace(double x, double y, double size, int faces) {
     if (!mounted || !_eyeOn) return;
-    final now = DateTime.now();
-    final follow = !_tapGame;
+    final now = clockNow();
+    final follow = !_tapGame && !_petting && now.isAfter(_glanceUntil);
     if (faces > 0) {
+      final fresh = now.difference(_faceSeen).inMilliseconds > 600;
       _faceSeen = now;
-      if (follow && !(_asleep && !_facePresent)) {
-        _lookTarget = Offset(x.clamp(-1.0, 1.0), (y * 0.8).clamp(-1.0, 1.0));
+      _faceSize = size;
+      // Yuz topuvchi har kadrda ozgina sakraydi: silliqlaymiz va juda mayda
+      // o'zgarishlarni e'tiborsiz qoldiramiz, ko'zlar titramasin.
+      final raw = Offset(x.clamp(-1.0, 1.0), (y * 0.8).clamp(-1.0, 1.0));
+      final sm = fresh ? raw : Offset.lerp(_faceT, raw, 0.4)!;
+      if (fresh || (sm - _faceT).distance > 0.03) _faceT = sm;
+      if (follow && !_asleep) {
+        _lookOmega = 11;
+        _lookTarget = _faceT;
       }
       if (!_facePresent && ++_faceHits >= 2) {
         _facePresent = true;
@@ -1784,6 +2064,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       // Yuz topilmadi, lekin harakat bor: ko'zlar harakatga qaraydi.
       _motionSeen = now;
       if (follow && !_asleep && now.difference(_faceSeen).inMilliseconds > 1000) {
+        _lookOmega = 8;
         _lookTarget = Offset(x.clamp(-1.0, 1.0), (y * 0.6).clamp(-1.0, 1.0));
       }
     } else {
@@ -1794,9 +2075,12 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   bool get _busy => _thinking || _listening || _inGame;
 
   void _onFaceAppear() {
-    final now = DateTime.now();
+    final now = clockNow();
     final away = _faceGone == null ? 9999 : now.difference(_faceGone!).inSeconds;
+    // Kechasi uxlab yotgan bo'lsa, yuzni ko'rib uyg'onmaydi.
+    if (_asleep && _night) return;
     _touched();
+    if (!_busy && _maybeMorning(aloud: true)) return;
     if (_asleep) {
       _asleep = false;
       _setMood(Mood.happy,
@@ -1813,7 +2097,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   }
 
   void _onFaceLeave() {
-    final now = DateTime.now();
+    final now = clockNow();
     final stayed = now.difference(_faceSince).inSeconds;
     _faceGone = now;
     if (_busy || _asleep || stayed < 5) return;
@@ -1824,14 +2108,16 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   // Har soniyada (_checkIdle dan): yuz ketdimi, tekshiradi.
   void _checkFace() {
     if (!_eyeOn) return;
-    final now = DateTime.now();
+    final now = clockNow();
     if (_facePresent) {
       if (now.difference(_faceSeen).inMilliseconds > 1500) {
         _facePresent = false;
         _faceHits = 0;
         _onFaceLeave();
-      } else {
-        _touched(); // kimdir qarab turibdi: zerikmaydi, uxlamaydi
+      } else if (!_night) {
+        // Kimdir qarab turibdi: kunduzi uxlamaydi (lekin gaplashmasangiz
+        // baribir zerikadi). Kechasi qarab tursangiz ham uxlaydi.
+        _lastTouch = now;
       }
     }
   }
@@ -2158,7 +2444,13 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   }
 
   // Tez reaksiya uchun teginishni darhol (barmoq tekkan zahoti) olamiz.
+  bool _autoEyeTried = false;
+
   void _onPointerDown(PointerDownEvent e) {
+    if (!_autoEyeTried) {
+      _autoEyeTried = true;
+      if (mem.eyeAuto && kIsWeb && !_eyeOn && !_eyeStarting) _see(auto: true);
+    }
     if (!_tapGame) return;
     final p = e.localPosition;
     // Pastdagi tugmalar va yuqoridagi ✖ ni o'yin teginishi deb sanamaymiz.
@@ -2208,13 +2500,27 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     if (_tapGame) return; // bu o'yinlarda teginish _onPointerDown da
     _startMotion();
+    final now = clockNow();
     if (_asleep) {
       _asleep = false;
+      if (_night) {
+        // Kechasi uyg'otsangiz: uyquli, biroz noliydi va tez yana uxlaydi.
+        const lines = ["Mmm... hali tun-ku 😴", "Uxlash vaqti-ku... 🥱", "Zzz... a? Nima? 😪"];
+        _setMood(Mood.sleepy, hand: Hand.yawn, handSeconds: 1.8);
+        _speak(lines[_rng.nextInt(lines.length)], seconds: 3);
+        return;
+      }
+      if (_maybeMorning()) return;
       _setMood(Mood.surprised, revertAfter: const Duration(seconds: 2));
       _speak("Voy! Uyg'otdingiz-ku...");
       return;
     }
-    final now = DateTime.now();
+    if (_maybeMorning()) return;
+    if (now.isBefore(_sulkUntil)) {
+      _setMood(Mood.angry, revertAfter: const Duration(seconds: 2), hand: Hand.none);
+      _speak("Hmf! 😤 (silasangiz kechiraman)", seconds: 2);
+      return;
+    }
     _taps.removeWhere((t) => now.difference(t).inSeconds > 4);
     _taps.add(now);
 
@@ -2238,13 +2544,188 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _speak("Sizni yaxshi ko'raman ❤️");
   }
 
-  void _onPan(Offset p) {
-    _touched();
+  // ---- silash va chertish ----
+  // Barmoq bilan oldinga-orqaga silasangiz: ko'zlari quvonchdan qisiladi,
+  // uzoqroq silasangiz yurak bo'ladi va "mirillaydi" (Android'da titraydi).
+  // Tez chertsangiz: jahli chiqadi, ko'zlari chertilgan tomonga uchib ketadi;
+  // ketma-ket 3 marta chertsangiz, arazlab teskari qarab oladi.
+  DateTime _panStart = DateTime(2000);
+  Offset _panLast = Offset.zero;
+  double _panLen = 0;
+  int _panTurns = 0;
+  double _panDir = 0;
+  bool _petting = false;
+  bool _petLove = false;
+  DateTime _petSince = DateTime(2000);
+  int _petBuzz = 0;
+  final List<DateTime> _flicks = [];
+  DateTime _sulkUntil = DateTime(2000);
+
+  static const _petLines = ["Mmm... 😊", "Yoqimli! 😌", "Yana! Yana! 😊", "Hi-hi, qitiq! 😆"];
+
+  void _lookAtFinger(Offset p) {
     if (_asleep || _listening || _tapGame) return;
+    _glanceUntil = clockNow().add(const Duration(milliseconds: 500));
+    _lookOmega = 14;
     _lookTarget = Offset(
       (p.dx / _size.width * 2 - 1).clamp(-1.0, 1.0),
       (p.dy / _size.height * 2 - 1).clamp(-1.0, 1.0),
     );
+  }
+
+  void _onPanStart(DragStartDetails d) {
+    _touched();
+    _panStart = clockNow();
+    _panLast = d.localPosition;
+    _panLen = 0;
+    _panTurns = 0;
+    _panDir = 0;
+    _lookAtFinger(d.localPosition);
+  }
+
+  void _onPanUpdate(DragUpdateDetails d) {
+    _touched();
+    final delta = d.localPosition - _panLast;
+    _panLast = d.localPosition;
+    _panLen += delta.distance;
+    final main = delta.dx.abs() > delta.dy.abs() ? delta.dx : delta.dy;
+    if (main.abs() > 2) {
+      final dir = main.sign;
+      if (_panDir != 0 && dir != _panDir) _panTurns++;
+      _panDir = dir;
+    }
+    _lookAtFinger(d.localPosition);
+    if (_tapGame || _live || _listening) return;
+    final ms = clockNow().difference(_panStart).inMilliseconds;
+    if (!_petting && ms > 350 && (_panTurns >= 1 || _panLen > _size.shortestSide * 0.7)) {
+      _startPetting();
+    }
+    if (_petting) _petTick();
+  }
+
+  void _onPanEnd(DragEndDetails d) {
+    if (_petting) {
+      _endPetting();
+      return;
+    }
+    if (_tapGame || _live || _listening) return;
+    final ms = clockNow().difference(_panStart).inMilliseconds;
+    final v = d.velocity.pixelsPerSecond;
+    if (ms < 280 && v.distance > 900 && _panLen < _size.shortestSide * 0.6) {
+      _onFlick(v);
+    }
+  }
+
+  void _startPetting() {
+    _petting = true;
+    _petLove = false;
+    _petSince = clockNow();
+    _petBuzz = 0;
+    final now = clockNow();
+    if (now.isBefore(_sulkUntil)) {
+      _sulkUntil = DateTime(2000);
+      _glanceUntil = now;
+      _setMood(Mood.happy, hand: Hand.none);
+      _speak("Mayli, kechirdim 😊", seconds: 2);
+      return;
+    }
+    if (_asleep) {
+      _asleep = false;
+      if (_night) {
+        _setMood(Mood.sleepy, hand: Hand.none);
+        _speak("Mmm... 😌", seconds: 2);
+        return;
+      }
+    }
+    if (_maybeMorning()) return;
+    _setMood(Mood.happy, hand: Hand.none);
+    _speak(_petLines[_rng.nextInt(_petLines.length)], seconds: 2);
+  }
+
+  void _petTick() {
+    final secs = clockNow().difference(_petSince).inMilliseconds / 1000;
+    if (!_petLove && secs > 2.5 && !_night) {
+      _petLove = true;
+      _setMood(Mood.love, hand: Hand.hug, handSeconds: 2.5);
+      _speak("Mrrr... ❤️", seconds: 3);
+    }
+    final buzz = (secs / 0.7).floor();
+    if (buzz > _petBuzz) {
+      _petBuzz = buzz;
+      webvoice.webVibrate([18, 50, 18]);
+    }
+  }
+
+  void _endPetting() {
+    _petting = false;
+    if (_night) {
+      _setMood(Mood.sleepy);
+      return;
+    }
+    _setMood(_petLove ? Mood.love : Mood.happy,
+        revertAfter: const Duration(seconds: 3), hand: Hand.none);
+    if (_petLove) _speak("Rahmat! 🥰", seconds: 2);
+  }
+
+  void _onFlick(Offset v) {
+    _touched();
+    final now = clockNow();
+    webvoice.webVibrate([60]);
+    // Ko'zlar chertilgan tomonga "uchib" ketadi va prujinadek qaytadi.
+    _lookVel += Offset((v.dx / _size.width).clamp(-6.0, 6.0),
+            (v.dy / _size.height).clamp(-6.0, 6.0)) *
+        1.5;
+    if (_asleep) {
+      _asleep = false;
+      _setMood(Mood.angry, revertAfter: const Duration(seconds: 3));
+      _speak("Voy! Nega uyg'otdingiz? 😠", seconds: 3);
+      return;
+    }
+    _flicks.removeWhere((t) => now.difference(t).inSeconds > 10);
+    _flicks.add(now);
+    if (_flicks.length >= 3) {
+      _flicks.clear();
+      _sulkUntil = now.add(const Duration(seconds: 6));
+      _glanceUntil = _sulkUntil;
+      _lookOmega = 6;
+      _lookTarget = Offset(v.dx >= 0 ? -1 : 1, 0.3);
+      _setMood(Mood.angry, revertAfter: const Duration(seconds: 6), hand: Hand.fists);
+      _speak("Arazladim! 😤", seconds: 3);
+    } else {
+      const lines = ["Voy! Chertmang! 😠", "Og'riydi-ku! 😤", "Hey! Nima qilyapsiz? 😠"];
+      _setMood(Mood.angry, revertAfter: const Duration(milliseconds: 2500));
+      _speak(lines[_rng.nextInt(lines.length)], seconds: 2);
+    }
+  }
+
+  // Uxlaganda o'ng ko'z ustidan suzib chiqadigan "z Z z".
+  List<Widget> _zzz() {
+    final eye = EyesPainter.eyeSize(_size);
+    final x0 = _size.width / 2 + eye.width * 1.05;
+    final y0 = _size.height * 0.45 - eye.height * 0.35;
+    return [
+      for (var i = 0; i < 3; i++)
+        () {
+          final p = (_clock * 0.3 + i / 3) % 1.0;
+          return Positioned(
+            left: x0 + p * eye.width * 0.35,
+            top: y0 - p * eye.height * 0.9,
+            child: IgnorePointer(
+              child: Opacity(
+                opacity: sin(p * pi).clamp(0.0, 1.0),
+                child: Text(
+                  "z",
+                  style: TextStyle(
+                    color: const Color(0xFF4FB4FF),
+                    fontSize: 16 + p * 26,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }(),
+    ];
   }
 
   @override
@@ -2254,14 +2735,21 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       body: LayoutBuilder(builder: (context, c) {
         _size = Size(c.maxWidth, c.maxHeight);
         final narrow = c.maxWidth < 600;
+        // Telefonga o'rnatilganda ekran butunlay ilovaniki: tugmalar pastdagi
+        // chiziq (home indicator) va kesik ostida qolmasin.
+        final pad = MediaQuery.paddingOf(context);
         return Listener(
           onPointerDown: _onPointerDown,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: _onTap,
             onLongPress: _onLongPress,
-            onPanStart: (d) => _onPan(d.localPosition),
-            onPanUpdate: (d) => _onPan(d.localPosition),
+            onPanStart: _onPanStart,
+            onPanUpdate: _onPanUpdate,
+            onPanEnd: _onPanEnd,
+            onPanCancel: () {
+              if (_petting) _endPetting();
+            },
             child: Stack(
               children: [
                 Positioned.fill(
@@ -2271,20 +2759,24 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                     builder: (_, color, __) => CustomPaint(
                       painter: EyesPainter(
                         pose: _pose,
-                        closed: _asleep ? 1 : _blink,
+                        // Uxlaganda sekin "nafas oladi".
+                        closed: _asleep ? 0.965 + 0.035 * sin(_clock * 1.7) : _blink,
                         look: _look,
                         color: color ?? moodColor(_mood),
                         time: _clock,
                         hands: hands,
+                        focus: _focus,
+                        dizzy: _dizzy,
                       ),
                     ),
                   ),
                 ),
+                if (_asleep) ..._zzz(),
                 if (_eyeOn && !_inGame)
                   Positioned(
                     left: 0,
                     right: 0,
-                    top: 10,
+                    top: 10 + pad.top,
                     child: Center(
                       child: Text(
                         _facePresent ? "● ko'ryapman" : "● kamera yoniq",
@@ -2299,8 +2791,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                   ),
                 if (_inGame)
                   Positioned(
-                    left: 20,
-                    top: 16,
+                    left: 20 + pad.left,
+                    top: 16 + pad.top,
                     child: Text(
                       _hud,
                       style: const TextStyle(color: Colors.white54, fontSize: 22),
@@ -2308,8 +2800,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                   ),
                 if (_inGame)
                   Positioned(
-                    right: 8,
-                    top: 8,
+                    right: 8 + pad.right,
+                    top: 8 + pad.top,
                     child: IconButton(
                       iconSize: 32,
                       color: Colors.white38,
@@ -2321,7 +2813,7 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                   Positioned(
                     left: 0,
                     right: 0,
-                    top: 8,
+                    top: 8 + pad.top,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -2342,9 +2834,9 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                 // Telefon tik turganda (tor ekran) gap tugmalar ustida, to'liq
                 // kenglikda turadi; aks holda 66 px ustunga siqilib qolardi.
                 Positioned(
-                  left: narrow ? 16 : 24,
-                  right: narrow ? 16 : 300,
-                  bottom: narrow ? 76 : 20,
+                  left: (narrow ? 16 : 24) + pad.left,
+                  right: (narrow ? 16 : 300) + pad.right,
+                  bottom: (narrow ? 76 : 20) + pad.bottom,
                   child: AnimatedOpacity(
                     opacity: _say == null ? 0 : 1,
                     duration: const Duration(milliseconds: 250),
@@ -2357,8 +2849,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
                   ),
                 ),
                 Positioned(
-                  right: 12,
-                  bottom: 12,
+                  right: 12 + pad.right,
+                  bottom: 12 + pad.bottom,
                   child: Row(
                     children: [
                       IconButton(

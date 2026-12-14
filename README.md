@@ -2,6 +2,17 @@
 
 Eilik uslubidagi ko'zli robot-uy hayvoni (Flutter). Web versiyasi GitHub Pages orqali ishlaydi.
 
+## Ko'zlar va mimika
+
+Ko'zlar qora ekranda ikkita katta ko'k oval, ichida eski ekrandagi kabi to'lqinli,
+asta oqib turadigan chiziqlar. Hammasi kod bilan chiziladi (rasm yo'q), kod: `app/eyes.dart`.
+Kayfiyatga qarab ko'z silliq shaklini o'zgartiradi: xursand bo'lsa pastdan yarim oy (^^),
+xafa bo'lsa qovoq tashqi tomonga tushadi, jahli chiqsa ichkariga qiya tushadi va qizaradi,
+uyqusi kelsa yarim yumuq, hayron bo'lsa kattalashadi, yaxshi ko'rsa yurakka aylanadi.
+Pirpiraydi va yon tomonlarga qaraydi.
+
+![Ko'zlar](docs/eyes.png)
+
 ## Qo'llar
 
 Eilik ekranidagi kabi, Robo'ning qo'llari pastdan chiqib, kayfiyatiga mos ishora qiladi:

@@ -12,6 +12,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
+import 'eyes.dart';
 import 'games.dart';
 import 'hands.dart';
 import 'voice_stub.dart' if (dart.library.js_interop) 'voice_web.dart' as webvoice;
@@ -46,20 +47,21 @@ enum Mood { neutral, happy, sad, angry, sleepy, surprised, love }
 
 Color moodColor(Mood m) {
   switch (m) {
+    // Hammasi ko'k (eski ekran uslubi); faqat jahl qizil, sevgi pushti.
     case Mood.happy:
-      return const Color(0xFF69F0AE);
+      return const Color(0xFF2E9BFF);
     case Mood.sad:
-      return const Color(0xFF448AFF);
+      return const Color(0xFF2F5BEA);
     case Mood.angry:
-      return const Color(0xFFFF5252);
+      return const Color(0xFFFF3D3D);
     case Mood.sleepy:
-      return const Color(0xFF80DEEA);
+      return const Color(0xFF2A78D8);
     case Mood.surprised:
-      return Colors.white;
+      return const Color(0xFF4FB4FF);
     case Mood.love:
       return const Color(0xFFFF4081);
     case Mood.neutral:
-      return const Color(0xFF00E5FF);
+      return const Color(0xFF1A7BFF);
   }
 }
 
@@ -619,6 +621,9 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   double _blinkDir = 0;
   Offset _look = Offset.zero;
   Offset _lookTarget = Offset.zero;
+  EyePose _pose = const EyePose(); // ko'z shakli, kayfiyatga silliq o'tadi
+  double _clock = 0; // ko'zdagi chiziqlar harakati uchun
+  Color? _tint; // o'yinda ko'z rangini majburlash (masalan, yashil "bos!")
   String? _say;
   Size _size = const Size(800, 400);
 
@@ -1005,6 +1010,9 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     final k = 1 - pow(0.001, dt).toDouble();
     _look = Offset.lerp(_look, _lookTarget, k)!;
+    _clock += dt;
+    _pose = EyePose.lerp(
+        _pose, poseForMood(_mood), 1 - pow(0.00005, dt).toDouble());
     hands.tick(dt);
     setState(() {});
   }
@@ -1050,9 +1058,10 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
   // hand berilmasa, kayfiyatga mos qo'l harakati o'ynaydi (hands.dart).
   // handSeconds: 0 bo'lsa, qo'llar keyingi harakatgacha turadi.
   void _setMood(Mood m,
-      {Duration? revertAfter, Hand? hand, double? handSeconds}) {
+      {Duration? revertAfter, Hand? hand, double? handSeconds, Color? tint}) {
     _moodTimer?.cancel();
     _mood = m;
+    _tint = tint;
     final h = hand ?? handForMood(m);
     if (h == Hand.none) {
       hands.stop();
@@ -1063,7 +1072,12 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     }
     if (revertAfter != null) {
       _moodTimer = Timer(revertAfter, () {
-        if (mounted) setState(() => _mood = Mood.neutral);
+        if (mounted) {
+          setState(() {
+            _mood = Mood.neutral;
+            _tint = null;
+          });
+        }
       });
     }
   }
@@ -1769,7 +1783,8 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
     _gameTimer = Timer(Duration(milliseconds: 1500 + _rng.nextInt(3000)), () {
       if (!mounted || games.active != Game.reaction) return;
       _reactPhase = 2;
-      _setMood(Mood.happy, hand: Hand.go, handSeconds: 0);
+      _setMood(Mood.happy,
+          hand: Hand.go, handSeconds: 0, tint: const Color(0xFF00E676));
       _speak("HOZIR! 👆", seconds: 5);
       _sw
         ..reset()
@@ -1974,14 +1989,15 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
               children: [
                 Positioned.fill(
                   child: TweenAnimationBuilder<Color?>(
-                    tween: ColorTween(end: moodColor(_mood)),
+                    tween: ColorTween(end: _tint ?? moodColor(_mood)),
                     duration: const Duration(milliseconds: 400),
                     builder: (_, color, __) => CustomPaint(
                       painter: EyesPainter(
-                        mood: _mood,
+                        pose: _pose,
                         closed: _asleep ? 1 : _blink,
                         look: _look,
                         color: color ?? moodColor(_mood),
+                        time: _clock,
                         hands: hands,
                       ),
                     ),
@@ -2109,106 +2125,4 @@ class _PetFaceState extends State<PetFace> with SingleTickerProviderStateMixin {
       }),
     );
   }
-}
-
-class EyesPainter extends CustomPainter {
-  final Mood mood;
-  final double closed;
-  final Offset look;
-  final Color color;
-  final HandState? hands;
-
-  EyesPainter({
-    required this.mood,
-    required this.closed,
-    required this.look,
-    required this.color,
-    this.hands,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-
-    double w = size.width * 0.18;
-    double h = min(size.height * 0.5, w * 1.5);
-    if (mood == Mood.surprised) {
-      w *= 1.15;
-      h *= 1.15;
-    }
-    if (mood == Mood.sleepy) h *= 0.9;
-
-    for (final side in [-1, 1]) {
-      final center = Offset(
-        size.width / 2 + side * size.width * 0.22 + look.dx * w * 0.35,
-        size.height * 0.45 + look.dy * h * 0.2,
-      );
-
-      if (mood == Mood.love && closed < 0.5) {
-        canvas.drawPath(_heart(center, w * 0.8), paint);
-        continue;
-      }
-
-      final hh = h * (1 - closed * 0.95);
-      Path eye = Path()
-        ..addRRect(RRect.fromRectAndRadius(
-          Rect.fromCenter(center: center, width: w, height: hh),
-          Radius.circular(w * 0.35),
-        ));
-
-      if (closed < 0.5) {
-        final l = center.dx - w / 2;
-        final r = center.dx + w / 2;
-        final t = center.dy - hh / 2;
-        Path? cut;
-        switch (mood) {
-          case Mood.angry:
-          case Mood.sad:
-            final px = (mood == Mood.angry) == (side < 0) ? r + 20 : l - 20;
-            cut = Path()
-              ..moveTo(l - 20, t - 20)
-              ..lineTo(r + 20, t - 20)
-              ..lineTo(px, t + hh * 0.45)
-              ..close();
-            break;
-          case Mood.sleepy:
-            cut = Path()
-              ..addRect(Rect.fromLTRB(l - 20, t - 20, r + 20, t + hh * 0.4));
-            break;
-          case Mood.happy:
-            cut = Path()
-              ..addOval(Rect.fromCenter(
-                center: Offset(center.dx, center.dy + hh * 0.38),
-                width: w * 1.5,
-                height: hh * 0.9,
-              ));
-            break;
-          default:
-            break;
-        }
-        if (cut != null) {
-          eye = Path.combine(PathOperation.difference, eye, cut);
-        }
-      }
-      canvas.drawPath(eye, paint);
-    }
-    // Qo'llar ko'zlardan keyin: "ko'zini yopish" ishlashi uchun.
-    if (hands != null) paintHands(canvas, size, hands!, color);
-  }
-
-  Path _heart(Offset c, double s) {
-    return Path()
-      ..moveTo(c.dx, c.dy + s * 0.35)
-      ..cubicTo(c.dx - s * 0.9, c.dy - s * 0.1, c.dx - s * 0.5, c.dy - s * 0.7,
-          c.dx, c.dy - s * 0.25)
-      ..cubicTo(c.dx + s * 0.5, c.dy - s * 0.7, c.dx + s * 0.9, c.dy - s * 0.1,
-          c.dx, c.dy + s * 0.35)
-      ..close();
-  }
-
-  @override
-  bool shouldRepaint(covariant EyesPainter old) => true;
 }

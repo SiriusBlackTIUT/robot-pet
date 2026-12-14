@@ -96,3 +96,15 @@ void webHandsStart(void Function(String gesture, double score) onGesture) {
 }
 
 void webHandsStop() {}
+
+const bool webFiles = false;
+
+void webSaveFile(String name, String text, void Function(String how) onDone,
+    void Function(String error) onError) {
+  onError('not-supported');
+}
+
+void webPickFile(
+    void Function(String text) onText, void Function(String error) onError) {
+  onError('not-supported');
+}

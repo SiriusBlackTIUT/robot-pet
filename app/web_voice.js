@@ -963,3 +963,63 @@
     if (timer) { clearTimeout(timer); timer = null; }
   };
 })();
+
+// ---- Sozlamalarni faylga saqlash / fayldan ochish (eksport/import) ----
+// Kalitlar hech qayerga yuborilmaydi: fayl faqat shu telefonda yaratiladi.
+(function () {
+  // iPhone Safari: "Ulashish" oynasi orqali "Fayllarga saqlash".
+  // Boshqa brauzerlar: oddiy yuklab olish.
+  window.robotSaveFile = function (name, text, onDone, onError) {
+    var blob = new Blob([text], { type: 'text/plain' });
+    var file = null;
+    try { file = new File([blob], name, { type: 'text/plain' }); } catch (e) { file = null; }
+    var ios = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (file && ios && navigator.canShare && navigator.share) {
+      var ok = false;
+      try { ok = navigator.canShare({ files: [file] }); } catch (e) { ok = false; }
+      if (ok) {
+        navigator.share({ files: [file], title: name }).then(function () {
+          onDone('share');
+        }).catch(function (e) {
+          if (e && e.name === 'AbortError') onError('bekor');
+          else download();
+        });
+        return;
+      }
+    }
+    download();
+    function download() {
+      try {
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 4000);
+        onDone('download');
+      } catch (e) { onError('' + e); }
+    }
+  };
+
+  window.robotPickFile = function (onText, onError) {
+    var inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.txt,.json,text/plain,application/json';
+    inp.style.display = 'none';
+    document.body.appendChild(inp);
+    inp.onchange = function () {
+      var f = inp.files && inp.files[0];
+      inp.remove();
+      if (!f) return;
+      if (f.size > 2000000) { onError('fayl juda katta'); return; }
+      var r = new FileReader();
+      r.onload = function () { onText('' + r.result); };
+      r.onerror = function () { onError('o\'qib bo\'lmadi'); };
+      r.readAsText(f);
+    };
+    inp.click();
+  };
+})();

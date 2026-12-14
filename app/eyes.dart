@@ -79,6 +79,10 @@ class EyesPainter extends CustomPainter {
   final Color color;
   final double time; // soniyalar: chiziqlar harakati uchun
   final HandState? hands;
+  // Yuz yaqin kelganda ko'zlar biroz kattalashadi ("diqqat"), 1 = oddiy.
+  final double focus;
+  // Boshi aylanganda (telefon silkitilsa) ko'zlar qarama-qarshi aylanadi, 0..1.
+  final double dizzy;
 
   EyesPainter({
     required this.pose,
@@ -87,6 +91,8 @@ class EyesPainter extends CustomPainter {
     required this.color,
     required this.time,
     this.hands,
+    this.focus = 1,
+    this.dizzy = 0,
   });
 
   /// Eyening asosiy o'lchami (kenglik, balandlik) ekranga qarab.
@@ -131,14 +137,17 @@ class EyesPainter extends CustomPainter {
     for (final side in [-1, 1]) {
       // Qayerga qarayotgan bo'lsa, o'sha tomondagi ko'z biroz kattaroq.
       final persp = 1 + 0.06 * look.dx * side;
-      final w = base.width * pose.sx * persp;
-      final h = base.height * pose.sy * persp;
+      final w = base.width * pose.sx * persp * focus;
+      final h = base.height * pose.sy * persp * focus;
+      // Bosh aylanishi: har ko'z o'z doirasida, ikkalasi qarama-qarshi aylanadi.
+      final spin = time * 9 * side + (side > 0 ? pi : 0);
+      final dz = Offset(cos(spin), sin(spin)) * (base.width * 0.13 * dizzy);
       final center = Offset(
         size.width / 2 + side * base.width * 0.68 + look.dx * base.width * 0.3,
         size.height * 0.45 + look.dy * base.height * 0.25 + pose.dy * base.height,
-      );
+      ) + dz;
       // Chap ko'z soat yo'nalishida, o'ng ko'z teskari: ichki uchlari pastroq.
-      final angle = -side * pose.tilt;
+      final angle = -side * pose.tilt + dizzy * 0.35 * sin(time * 7 + side);
       final squash = max(0.05, 1 - closed * 0.92);
 
       Path local;

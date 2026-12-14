@@ -51,9 +51,18 @@ void webGeminiSpeak(
   onError('not-supported');
 }
 
-void webMotionStart(void Function() onShake, void Function(String error) onError) {
+void webMotionStart(
+    void Function(double strength) onShake, void Function(String error) onError) {
   onError('not-supported');
 }
+
+void webVibrate(List<int> ms) {}
+
+bool get webStandalone => false;
+bool get webIsIOS => false;
+bool get webCanInstall => false;
+
+void webInstall(void Function(String outcome) onDone) => onDone('none');
 
 void webEyeStart(
   String facing,

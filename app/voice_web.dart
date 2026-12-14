@@ -129,11 +129,52 @@ void webGeminiSpeak(
 @JS('robotMotionStart')
 external void _motionStart(JSFunction onShake, JSFunction onError);
 
-void webMotionStart(void Function() onShake, void Function(String error) onError) {
+// Har bir kuchli turtkida onShake(kuch, m/s²).
+void webMotionStart(
+    void Function(double strength) onShake, void Function(String error) onError) {
   _motionStart(
-    (() => onShake()).toJS,
+    ((JSNumber s) => onShake(s.toDartDouble)).toJS,
     ((JSString e) => onError(e.toDart)).toJS,
   );
+}
+
+@JS('robotVibrate')
+external void _vibrate(JSArray<JSNumber> ms);
+
+void webVibrate(List<int> ms) {
+  try {
+    _vibrate([for (final m in ms) m.toJS].toJS);
+  } catch (_) {}
+}
+
+// ---- ilova kabi o'rnatish (PWA) ----
+@JS('robotStandalone')
+external JSBoolean _standalone();
+@JS('robotIsIOS')
+external JSBoolean _isIOS();
+@JS('robotCanInstall')
+external JSBoolean _canInstall();
+@JS('robotInstall')
+external void _install(JSFunction onDone);
+
+bool _flag(JSBoolean Function() f) {
+  try {
+    return f().toDart;
+  } catch (_) {
+    return false;
+  }
+}
+
+bool get webStandalone => _flag(() => _standalone());
+bool get webIsIOS => _flag(() => _isIOS());
+bool get webCanInstall => _flag(() => _canInstall());
+
+void webInstall(void Function(String outcome) onDone) {
+  try {
+    _install(((JSString o) => onDone(o.toDart)).toJS);
+  } catch (_) {
+    onDone('error');
+  }
 }
 
 // ---- jonli ko'z (kamera ochiq turadi) ----

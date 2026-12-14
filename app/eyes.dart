@@ -22,6 +22,7 @@ class EyePose {
   final double tilt; // ko'zning ichkariga qiyaligi (radian)
   final double dy; // pastga siljish (ko'z balandligiga nisbatan)
   final double heart; // 0 = oval, 1 = yurak
+  final double glow; // atrofdagi nur kuchi (1 = oddiy)
 
   const EyePose({
     this.sx = 1,
@@ -32,6 +33,7 @@ class EyePose {
     this.tilt = 0.14,
     this.dy = 0,
     this.heart = 0,
+    this.glow = 1,
   });
 
   static EyePose lerp(EyePose a, EyePose b, double t) {
@@ -45,6 +47,7 @@ class EyePose {
       tilt: l(a.tilt, b.tilt),
       dy: l(a.dy, b.dy),
       heart: l(a.heart, b.heart),
+      glow: l(a.glow, b.glow),
     );
   }
 }
@@ -54,17 +57,17 @@ EyePose poseForMood(Mood m) {
     case Mood.neutral:
       return const EyePose();
     case Mood.happy: // pastdan yoy bilan kesilgan: tepaga qaragan yarim oy
-      return const EyePose(sy: 1.04, bottom: 0.42, dy: -0.04);
+      return const EyePose(sy: 1.04, bottom: 0.42, dy: -0.04, glow: 1.45);
     case Mood.sad: // qovoq tushgan, tashqi burchaklar pastda
       return const EyePose(sy: 0.94, top: 0.36, topTilt: -0.75, tilt: 0.02, dy: 0.12);
     case Mood.angry: // qovoq ichkariga qiya tushgan
-      return const EyePose(sy: 0.95, top: 0.42, topTilt: 1, tilt: 0.2);
+      return const EyePose(sy: 0.95, top: 0.42, topTilt: 1, tilt: 0.2, glow: 1.6);
     case Mood.sleepy: // yarim yumuq, qovoq botiq
-      return const EyePose(sy: 0.95, top: 0.52, tilt: 0.1, dy: 0.1);
+      return const EyePose(sy: 0.95, top: 0.52, tilt: 0.1, dy: 0.1, glow: 0.7);
     case Mood.surprised: // katta, yumaloq
-      return const EyePose(sx: 1.1, sy: 1.22, tilt: 0.04, dy: -0.05);
+      return const EyePose(sx: 1.1, sy: 1.22, tilt: 0.04, dy: -0.05, glow: 1.25);
     case Mood.love:
-      return const EyePose(heart: 1);
+      return const EyePose(heart: 1, glow: 1.4);
   }
 }
 
@@ -110,9 +113,15 @@ class EyesPainter extends CustomPainter {
     final period = max(6.0, base.height / 9.5);
     final midPaint = Paint()..color = mid;
     final lightPaint = Paint()..color = light;
-    final glow = Paint()
-      ..color = mid.withValues(alpha: 0.35)
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, base.width * 0.06);
+    // Nur: ko'zning hozirgi shakli atrofida ikki qatlam (keng yumshoq +
+    // yaqin yorqin), ekran yorug'lik chiqarayotgandek. Kayfiyatga qarab kuchayadi.
+    final g = pose.glow.clamp(0.0, 2.0);
+    final glowWide = Paint()
+      ..color = mid.withValues(alpha: (0.55 * g).clamp(0.0, 0.95))
+      ..maskFilter = MaskFilter.blur(BlurStyle.outer, base.width * (0.07 + 0.025 * g));
+    final glowNear = Paint()
+      ..color = light.withValues(alpha: (0.7 * g).clamp(0.0, 1.0))
+      ..maskFilter = MaskFilter.blur(BlurStyle.outer, base.width * 0.025);
     final fill = Paint()..color = dark;
 
     // Bir oz miltillash (eski ekran kabi).
@@ -148,7 +157,8 @@ class EyesPainter extends CustomPainter {
       final b = eye.getBounds();
       if (b.isEmpty) continue;
 
-      canvas.drawPath(eye, glow);
+      canvas.drawPath(eye, glowWide);
+      canvas.drawPath(eye, glowNear);
       canvas.save();
       canvas.clipPath(eye);
       canvas.drawPath(eye, fill);
